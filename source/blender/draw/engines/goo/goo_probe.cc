@@ -271,15 +271,26 @@ void ProbeModule::probe_sync(const Object *ob)
       if (spheres_.size() >= GOO_MAX_SPHERE_PROBES) {
         return;
       }
-      SyncedSphereProbe sp;
-      sp.object_to_world = obmat;
       const float distinf = std::max(lp.distinf, 1e-3f);
       const bool custom_par = (lp.flag & LIGHTPROBE_FLAG_CUSTOM_PARALLAX) != 0;
       const float distpar = custom_par ? std::max(lp.distpar, distinf) : distinf;
       const float4x4 inf_world = math::scale(obmat, float3(distinf));
       const float4x4 par_world = math::scale(obmat, float3(distpar));
-      sp.world_to_influence = math::invert(inf_world);
-      sp.world_to_parallax = math::invert(par_world);
+      const float inf_det = fabsf(math::determinant(inf_world));
+      if (inf_det <= 1e-12f || fabsf(math::determinant(par_world)) <= 1e-12f) {
+        return;
+      }
+      bool inf_ok = false;
+      bool par_ok = false;
+      const float4x4 world_to_inf = math::invert(inf_world, inf_ok);
+      const float4x4 world_to_par = math::invert(par_world, par_ok);
+      if (!inf_ok || !par_ok) {
+        return;
+      }
+      SyncedSphereProbe sp;
+      sp.object_to_world = obmat;
+      sp.world_to_influence = world_to_inf;
+      sp.world_to_parallax = world_to_par;
       sp.location = obmat.location();
       sp.falloff = std::clamp(lp.falloff, 1e-3f, 1.0f);
       sp.influence_shape = (lp.attenuation_type == LIGHTPROBE_SHAPE_BOX) ?
@@ -293,7 +304,7 @@ void ProbeModule::probe_sync(const Object *ob)
       sp.intensity = std::max(lp.intensity, 0.0f);
       sp.parallax_distance = distpar;
       sp.distinf = distinf;
-      sp.volume = fabsf(math::determinant(inf_world));
+      sp.volume = inf_det;
       sp.clip_start = std::max(lp.clipsta, 0.01f);
       sp.clip_end = std::max(lp.clipend, sp.clip_start + 1.0f);
       spheres_.append(sp);
@@ -303,20 +314,37 @@ void ProbeModule::probe_sync(const Object *ob)
       if (planars_.size() >= GOO_MAX_PLANAR_PROBES) {
         return;
       }
-      SyncedPlanarProbe pp;
+      const float len_x = math::length(float3(obmat.x_axis()));
+      const float len_y = math::length(float3(obmat.y_axis()));
+      const float len_z = math::length(float3(obmat.z_axis()));
+      if (len_x <= 1e-6f || len_y <= 1e-6f || len_z <= 1e-6f ||
+          fabsf(math::determinant(obmat)) <= 1e-12f)
+      {
+        return;
+      }
       float4x4 p2w = obmat;
-      p2w.z_axis() = math::normalize(float3(p2w.z_axis())) * std::max(lp.distinf, 1e-3f);
-      pp.plane_to_world = p2w;
-      pp.world_to_plane = math::invert(p2w);
+      p2w.z_axis() = (float3(p2w.z_axis()) / len_z) * std::max(lp.distinf, 1e-3f);
+      bool p2w_ok = false;
+      const float4x4 world_to_plane = math::invert(p2w, p2w_ok);
+      if (!p2w_ok) {
+        return;
+      }
 
       float4x4 ortho = float4x4::identity();
-      ortho.x_axis().xyz() = math::normalize(float3(obmat.x_axis()));
-      ortho.y_axis().xyz() = math::normalize(float3(obmat.y_axis()));
-      ortho.z_axis().xyz() = math::normalize(float3(obmat.z_axis()));
+      ortho.x_axis().xyz() = float3(obmat.x_axis()) / len_x;
+      ortho.y_axis().xyz() = float3(obmat.y_axis()) / len_y;
+      ortho.z_axis().xyz() = float3(obmat.z_axis()) / len_z;
       ortho.location() = obmat.location();
+      bool ortho_ok = false;
+      const float4x4 ortho_inv = math::invert(ortho, ortho_ok);
+      if (!ortho_ok) {
+        return;
+      }
+      SyncedPlanarProbe pp;
+      pp.plane_to_world = p2w;
+      pp.world_to_plane = world_to_plane;
       pp.plane_to_world_ortho = ortho;
-      pp.refl_mat = ortho * math::from_scale<float4x4>(float3(1.0f, 1.0f, -1.0f)) *
-                    math::invert(ortho);
+      pp.refl_mat = ortho * math::from_scale<float4x4>(float3(1.0f, 1.0f, -1.0f)) * ortho_inv;
       pp.plane_loc = ortho.location();
       pp.normal = float3(ortho.z_axis());
       pp.falloff = std::clamp(lp.falloff, 1e-3f, 1.0f);
@@ -330,12 +358,20 @@ void ProbeModule::probe_sync(const Object *ob)
       if (volumes_.size() >= GOO_MAX_VOLUME_PROBES) {
         return;
       }
+      if (fabsf(math::determinant(obmat)) <= 1e-12f) {
+        return;
+      }
+      bool vol_ok = false;
+      const float4x4 world_to_vol = math::invert(obmat, vol_ok);
+      if (!vol_ok) {
+        return;
+      }
       SyncedVolumeProbe vp;
       vp.object_to_world = obmat;
-      vp.world_to_volume = math::invert(obmat);
-      vp.res = int3(std::max(lp.grid_resolution_x, 1),
-                    std::max(lp.grid_resolution_y, 1),
-                    std::max(lp.grid_resolution_z, 1));
+      vp.world_to_volume = world_to_vol;
+      vp.res = int3(std::clamp(lp.grid_resolution_x, 1, 64),
+                    std::clamp(lp.grid_resolution_y, 1, 64),
+                    std::clamp(lp.grid_resolution_z, 1, 64));
       vp.falloff = std::clamp(lp.falloff, 1e-3f, 1.0f);
       vp.intensity = std::max(lp.intensity, 0.0f);
       vp.normal_bias = lp.grid_normal_bias;
@@ -380,7 +416,10 @@ void ProbeModule::end_sync()
       break;
     }
     int3 res = src.res;
-    while (res.x * res.y * res.z > remaining && (res.x > 1 || res.y > 1 || res.z > 1)) {
+    auto cell_count = [](const int3 r) -> int64_t {
+      return int64_t(r.x) * int64_t(r.y) * int64_t(r.z);
+    };
+    while (cell_count(res) > int64_t(remaining) && (res.x > 1 || res.y > 1 || res.z > 1)) {
       if (res.x >= res.y && res.x >= res.z && res.x > 1) {
         res.x--;
       }
@@ -391,9 +430,13 @@ void ProbeModule::end_sync()
         res.z--;
       }
     }
+    const int64_t cells = cell_count(res);
+    if (cells > int64_t(remaining) || sh_offset + cells > GOO_MAX_VOLUME_SH_CELLS) {
+      break;
+    }
     src.res = res;
     src.offset = sh_offset;
-    sh_offset += res.x * res.y * res.z;
+    sh_offset += int(cells);
 
     GooVolumeProbeData &dst = volume_buf_[total_volume_count++];
     dst.world_to_volume = src.world_to_volume;

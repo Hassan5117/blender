@@ -3130,10 +3130,17 @@ void DepsgraphRelationBuilder::build_nodetree(bNodeTree *ntree)
       add_relation(image_key, ntree_output_key, "Image -> Node");
     }
     else if (id_type == ID_OB) {
-      build_object(id_cast<Object *>(id));
+      Object *ob = id_cast<Object *>(id);
+      build_object(ob);
       ComponentKey object_transform_key(id, NodeType::TRANSFORM);
       add_relation(object_transform_key, ntree_output_key, "Object Transform -> Node");
-      if (object_have_geometry_component(reinterpret_cast<Object *>(id))) {
+      if (ob->type == OB_LAMP && ob->data != nullptr) {
+        ComponentKey light_param_key(ob->data, NodeType::PARAMETERS);
+        add_relation(light_param_key, ntree_output_key, "Light Parameters -> Node");
+        ComponentKey light_shading_key(ob->data, NodeType::SHADING);
+        add_relation(light_shading_key, ntree_output_key, "Light Shading -> Node");
+      }
+      if (object_have_geometry_component(ob)) {
         ComponentKey object_geometry_key(id, NodeType::GEOMETRY);
         add_relation(object_geometry_key, ntree_output_key, "Object Geometry -> Node");
       }

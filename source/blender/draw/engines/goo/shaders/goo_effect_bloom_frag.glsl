@@ -17,10 +17,12 @@ FRAGMENT_SHADER_CREATE_INFO(goo_bloom_resolve_hq)
 
 /* -------------- Utils ------------- */
 
-/* Clamp to avoid black square artifacts if a pixel goes NaN. */
+/* Clamp to finite range representable in UFLOAT_11_11_10 (max 64512) and strip NaN/Inf. */
 float3 bloom_safe_color(float3 c)
 {
-  return clamp(c, float3(0.0f), float3(1e20f));
+  return float3((isnan(c.x) || isinf(c.x)) ? 0.0f : clamp(c.x, 0.0f, 64000.0f),
+                (isnan(c.y) || isinf(c.y)) ? 0.0f : clamp(c.y, 0.0f, 64000.0f),
+                (isnan(c.z) || isinf(c.z)) ? 0.0f : clamp(c.z, 0.0f, 64000.0f));
 }
 
 /* 3-tap median filter */
@@ -36,10 +38,10 @@ float3 downsample_filter_high(sampler2D tex, float2 uv, float2 texelSize)
   /* Downsample with a 4x4 box filter + anti-flicker filter */
   float4 d = texelSize.xyxy * float4(-1, -1, +1, +1);
 
-  float3 s1 = textureLod(tex, uv + d.xy, 0.0f).rgb;
-  float3 s2 = textureLod(tex, uv + d.zy, 0.0f).rgb;
-  float3 s3 = textureLod(tex, uv + d.xw, 0.0f).rgb;
-  float3 s4 = textureLod(tex, uv + d.zw, 0.0f).rgb;
+  float3 s1 = bloom_safe_color(textureLod(tex, uv + d.xy, 0.0f).rgb);
+  float3 s2 = bloom_safe_color(textureLod(tex, uv + d.zy, 0.0f).rgb);
+  float3 s3 = bloom_safe_color(textureLod(tex, uv + d.xw, 0.0f).rgb);
+  float3 s4 = bloom_safe_color(textureLod(tex, uv + d.zw, 0.0f).rgb);
 
   /* Karis's luma weighted average (using brightness instead of luma) */
   float s1w = 1.0f / (reduce_max(s1) + 1.0f);
@@ -135,7 +137,7 @@ float4 step_blit()
     m *= 1.0f - max(0.0f, br - clampIntensity) / br;
   }
 
-  return float4(m, 1.0f);
+  return float4(bloom_safe_color(m), 1.0f);
 }
 
 float4 step_downsample()

@@ -20,4 +20,6 @@ Closure nodetree_surface(float /*closure_rand*/)
   return Closure(0);
 }
 
+void fragment_displacement() {}
+
 #endif

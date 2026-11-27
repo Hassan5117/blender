@@ -319,7 +319,9 @@ def sdna_rename_struct_type(sdna, old_type_name, new_type_name):
 def _strip_goo_sdna(target_sdna, suffix):
     sdna_rename_struct_member(target_sdna, "Lamp", "light_group_bits[4]", f"_pad_{suffix}_la[4]")
     sdna_rename_struct_member(target_sdna, "Lamp", "contact_dist", f"_pad_{suffix}_cd")
+    sdna_rename_struct_member(target_sdna, "Material", "check_shadow_id", f"_pad_{suffix}_csi")
     sdna_rename_struct_member(target_sdna, "Material", "light_group_bits[4]", f"_pad_{suffix}_ma[4]")
+    sdna_rename_struct_member(target_sdna, "Material", "light_group_shadow_bits[4]", f"_pad_{suffix}_mas[4]")
     sdna_rename_struct_member(target_sdna, "SceneEEVEE", "bloom_threshold", f"_pad_{suffix}_bl")
     sdna_rename_struct_member(target_sdna, "SceneEEVEE", "gtao_factor", f"_pad_{suffix}_gf")
     sdna_rename_struct_member(target_sdna, "SceneEEVEE", "goo_gtao_quality", f"_pad_{suffix}_gq")

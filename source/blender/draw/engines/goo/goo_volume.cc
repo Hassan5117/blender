@@ -19,6 +19,7 @@
 #include "DNA_scene_types.h"
 #include "DNA_world_types.h"
 
+#include "GPU_capabilities.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_material.hh"
 #include "GPU_state.hh"
@@ -34,11 +35,34 @@
 
 namespace blender::goo {
 
-void VolumeModule::ensure_render_targets(int2 render_extent)
+static int compute_safe_tile_size(const int2 ext,
+                                  const int base_tile_size,
+                                  const int volume_samples,
+                                  const int max_3d)
+{
+  constexpr int64_t kMaxFroxels = int64_t(1) << 26;
+  int tile = std::clamp(base_tile_size, 2, 16);
+  for (; tile < 64; tile *= 2) {
+    const int3 fsize = int3(math::max(math::divide_ceil(ext, int2(tile)), int2(1)),
+                            volume_samples);
+    if (fsize.x <= max_3d && fsize.y <= max_3d &&
+        int64_t(fsize.x) * int64_t(fsize.y) * int64_t(fsize.z) <= kMaxFroxels)
+    {
+      return tile;
+    }
+  }
+  return tile;
+}
+
+bool VolumeModule::ensure_render_targets(int2 render_extent)
 {
   const int2 ext = math::max(render_extent, int2(1));
-  froxel_size_ = int3(math::max(math::divide_ceil(ext, int2(tile_size_)), int2(1)),
-                      volume_samples_);
+  const int max_3d = std::max(1, GPU_max_texture_3d_size());
+  volume_samples_ = std::clamp(volume_samples_, 1, std::min(max_3d, 256));
+  tile_size_ = compute_safe_tile_size(ext, tile_size_, volume_samples_, max_3d);
+  froxel_size_ = int3(
+      math::clamp(math::divide_ceil(ext, int2(tile_size_)), int2(1), int2(max_3d)),
+      volume_samples_);
   froxel_dispatch_ = math::divide_ceil(froxel_size_, int3(4));
   integrate_dispatch_ = int3(math::divide_ceil(froxel_size_.xy(), int2(8)), 1);
   resolve_dispatch_ = int3(math::divide_ceil(ext, int2(8)), 1);
@@ -55,10 +79,22 @@ void VolumeModule::ensure_render_targets(int2 render_extent)
   integrated_transmit_tx_.ensure_3d(
       gpu::TextureFormat::SFLOAT_16_16_16_16, froxel_size_, rw_usage);
 
-  vol_obj_near_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_DEPTH, froxel_size_.xy(), depth_usage);
-  vol_obj_far_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_DEPTH, froxel_size_.xy(), depth_usage);
+  vol_obj_near_tx_.ensure_2d(
+      gpu::TextureFormat::SFLOAT_32_DEPTH, froxel_size_.xy(), depth_usage);
+  vol_obj_far_tx_.ensure_2d(
+      gpu::TextureFormat::SFLOAT_32_DEPTH, froxel_size_.xy(), depth_usage);
   vol_dummy_fb_tx_.ensure_2d(
       gpu::TextureFormat::SFLOAT_16_16_16_16, froxel_size_.xy(), GPU_TEXTURE_USAGE_ATTACHMENT);
+
+  const bool ok = prop_scatter_tx_.is_valid() && prop_extinct_tx_.is_valid() &&
+                  prop_emissive_tx_.is_valid() && scatter_lit_tx_.is_valid() &&
+                  integrated_scatter_tx_.is_valid() && integrated_transmit_tx_.is_valid() &&
+                  vol_obj_near_tx_.is_valid() && vol_obj_far_tx_.is_valid() &&
+                  vol_dummy_fb_tx_.is_valid();
+  if (!ok) {
+    free_render_targets();
+    return false;
+  }
 
   prop_scatter_ptr_ = prop_scatter_tx_;
   prop_extinct_ptr_ = prop_extinct_tx_;
@@ -68,6 +104,7 @@ void VolumeModule::ensure_render_targets(int2 render_extent)
   integrated_transmit_ptr_ = integrated_transmit_tx_;
   near_depth_ptr_ = vol_obj_near_tx_;
   far_depth_ptr_ = vol_obj_far_tx_;
+  return true;
 }
 
 void VolumeModule::free_render_targets()
@@ -125,8 +162,14 @@ void VolumeModule::begin_sync(const Scene *scene,
   far_depth_ptr_ = dummy_depth_tx_;
   resolve_depth_ptr_ = dummy_depth_tx_;
 
-  tile_size_ = std::clamp(scene ? scene->eevee.volumetric_tile_size : 8, 2, 16);
-  volume_samples_ = std::clamp(scene ? scene->eevee.volumetric_samples : 64, 8, 256);
+  const int max_3d = std::max(1, GPU_max_texture_3d_size());
+  volume_samples_ = std::clamp(scene ? scene->eevee.volumetric_samples : 64, 8, std::min(max_3d, 256));
+  const int2 ext = math::max(render_extent, int2(1));
+  tile_size_ = compute_safe_tile_size(
+      ext, scene ? scene->eevee.volumetric_tile_size : 8, volume_samples_, max_3d);
+  froxel_size_ = int3(
+      math::clamp(math::divide_ceil(ext, int2(tile_size_)), int2(1), int2(max_3d)),
+      volume_samples_);
   shadow_steps_ = std::clamp(scene ? scene->eevee.volumetric_shadow_samples : 16, 1, 32);
   depth_distrib_ = scene ? std::clamp(scene->eevee.volumetric_sample_distribution, 0.0f, 1.0f) :
                            0.8f;
@@ -148,10 +191,6 @@ void VolumeModule::begin_sync(const Scene *scene,
     volume_flags_ |= GOO_VOL_FLAG_CUSTOM_RANGE;
   }
 
-  const int2 ext = math::max(render_extent, int2(1));
-  froxel_size_ = int3(math::max(math::divide_ceil(ext, int2(tile_size_)), int2(1)),
-                      volume_samples_);
-
   ShaderModule &sh = ShaderModule::get();
   const GPUSamplerState nearest{GPU_SAMPLER_FILTERING_DEFAULT};
   const GPUSamplerState lin{GPU_SAMPLER_FILTERING_LINEAR};
@@ -172,7 +211,7 @@ void VolumeModule::begin_sync(const Scene *scene,
       has_world_volume_ = true;
       world_ps_.init();
       world_ps_.state_set(DRW_STATE_WRITE_COLOR);
-      world_ps_.material_set(*DRW_manager_get(), world_vol_mat, deferred_compile);
+      world_ps_.material_set(*DRW_manager_get(), world_vol_mat, false);
       world_ps_.bind_ubo(GOO_VOL_UBO_SLOT, vol_buf_);
       world_ps_.bind_texture(RBUFS_UTILITY_TEX_SLOT, sh.utility_tx);
       world_ps_.bind_texture("vol_obj_near_tx", &near_depth_ptr_, nearest);
@@ -275,7 +314,7 @@ void VolumeModule::object_sync(Manager &manager,
 
   entry->eval_ps.init();
   entry->eval_ps.state_set(DRW_STATE_WRITE_COLOR);
-  entry->eval_ps.material_set(manager, vol_gpumat, deferred_compile);
+  entry->eval_ps.material_set(manager, vol_gpumat, false);
   entry->eval_ps.bind_ubo(GOO_VOL_UBO_SLOT, vol_buf_);
   entry->eval_ps.bind_texture(RBUFS_UTILITY_TEX_SLOT, sh.utility_tx);
   entry->eval_ps.bind_texture("vol_obj_near_tx", &near_depth_ptr_, nearest);
@@ -304,7 +343,9 @@ void VolumeModule::render(Manager &manager,
   }
 
   const int2 ext = math::max(render_extent, int2(1));
-  ensure_render_targets(ext);
+  if (!ensure_render_targets(ext)) {
+    return;
+  }
 
   const float4x4 &wininv = view.wininv();
   const bool is_persp = view.is_persp();
@@ -361,8 +402,9 @@ void VolumeModule::render(Manager &manager,
   resolve_depth_ptr_ = depth_tx;
   resolve_color_ptr_ = color_tx;
 
-  /* Clear 3D froxel property textures first. */
+  /* Clear 3D froxel property textures first, then ensure compute writes are visible to eval. */
   manager.submit(clear_ps_, view);
+  GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
 
   /* World & Object volume froxel evaluation into vol_scatter/extinct/emissive. */
   vol_eval_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(vol_dummy_fb_tx_));

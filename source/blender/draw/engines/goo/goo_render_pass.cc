@@ -494,6 +494,7 @@ void RenderPassModule::begin_sync(const ViewLayer *view_layer, bool is_image_ren
   display_ps_.push_constant("display_mode", &unf_display_mode_);
   display_ps_.push_constant("display_layer", &unf_display_layer_);
   display_ps_.push_constant("depth_scale", &unf_depth_scale_);
+  display_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
   display_ps_.draw_procedural(GPU_PRIM_TRIS, 1, 3);
 }
 
@@ -755,7 +756,6 @@ void RenderPassModule::display_viewport_pass(Manager &manager, View &view, Frame
   if (!is_display_override()) {
     return;
   }
-  display_ps_.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
   output_fb.bind();
   manager.submit(display_ps_, view);
 }

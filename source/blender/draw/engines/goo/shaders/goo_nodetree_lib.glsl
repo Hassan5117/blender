@@ -72,7 +72,9 @@ float ambient_occlusion_eval(float3 normal,
                              const float inverted,
                              const float sample_count)
 {
-#ifdef MAT_GEOM_WORLD
+#if defined(MAT_GEOM_WORLD) || !defined(GPU_FRAGMENT_SHADER)
+  return 1.0f;
+#else
   return 1.0f;
 #else
   float3 vP = drw_point_world_to_view(g_data.P);
@@ -302,37 +304,6 @@ float3 coordinate_incoming(float3 P)
 #endif
 }
 
-#ifdef MAT_DISPLACEMENT_BUMP
-float3 nodetree_displacement();
-
-float3 displacement_bump()
-{
-  constexpr float bump_filter_width = 0.1f;
-
-  float2 dHd;
-  dF_branch(dot(nodetree_displacement(), g_data.N + dF_impl(g_data.N)), bump_filter_width, dHd);
-
-  float3 dPdx = gpu_dfdx(g_data.P) * derivative_scale_get();
-  float3 dPdy = gpu_dfdy(g_data.P) * derivative_scale_get();
-
-  float3 Rx = cross(dPdy, g_data.N);
-  float3 Ry = cross(g_data.N, dPdx);
-
-  float det = dot(dPdx, Rx);
-  float3 surfgrad = dHd.x * Rx + dHd.y * Ry;
-
-  float facing = FrontFacing ? 1.0f : -1.0f;
-  return normalize(bump_filter_width * abs(det) * g_data.N - facing * sign(det) * surfgrad);
-}
-#endif
-
-void fragment_displacement()
-{
-#ifdef MAT_DISPLACEMENT_BUMP
-  g_data.N = displacement_bump();
-#endif
-}
-
 /** \} */
 
 /* -------------------------------------------------------------------- */
@@ -431,7 +402,7 @@ void goo_pass_accum_reset()
 
 void output_aov(int2 texel, float4 color, float value, uint hash, float holdout, uint ob_flag)
 {
-#ifdef GOO_PASS_WRITE
+#if defined(GOO_PASS_WRITE) && defined(GPU_FRAGMENT_SHADER)
   if ((goo_material_flags & GOO_MAT_FLAG_NO_PASS_WRITE) != 0 ||
       (goo_probe_buf.capture_flags & GOO_CAPTURE_NO_PASS_WRITE) != 0)
   {
@@ -471,11 +442,13 @@ void output_aov(int2 texel, float4 color, float value, uint hash, float holdout,
 
 void goo_set_depth(float z_in)
 {
+#ifdef GPU_FRAGMENT_SHADER
   float view_near = drw_depth_screen_to_view(0.0f);
   float view_far = drw_depth_screen_to_view(1.0f);
   float z_clipped = max(min(-z_in, view_near), view_far);
   g_goo_frag_depth = drw_depth_view_to_screen(z_clipped);
   g_goo_frag_depth_set = true;
+#endif
 }
 
 /* Hashed alpha threshold (Wyman & McGuire), matching Goo 4.4 `prepass_frag.glsl`. */
@@ -491,6 +464,7 @@ float goo_hash3(float3 a)
 
 float goo_hashed_alpha_threshold(float3 co)
 {
+#ifdef GPU_FRAGMENT_SHADER
   float max_deriv = max(max(length(gpu_dfdx(co)), length(gpu_dfdy(co))), 1e-6f);
   float pix_scale = 1.0f / max_deriv;
 
@@ -515,6 +489,9 @@ float goo_hashed_alpha_threshold(float3 co)
 
   float threshold = (x < one_a) ? ((x < a) ? cases.x : cases.y) : cases.z;
   return clamp(threshold, 1.0e-6f, 1.0f);
+#else
+  return 0.5f;
+#endif
 }
 
 /** \} */
@@ -652,7 +629,7 @@ void goo_eval_light_unshadowed(int i, float3 P, float &attenuation, float3 &L)
 
 float goo_contact_shadow(GooLightData ld, float3 P, float shadow_vis)
 {
-#ifdef MAT_GEOM_WORLD
+#if defined(MAT_GEOM_WORLD) || !defined(GPU_FRAGMENT_SHADER)
   return 1.0f;
 #else
   float contact_dist = ld.contact_shadow.x;
@@ -718,7 +695,7 @@ float goo_gtao_eval_vis_bent(
     float3 N, float3 albedo, bool respect_enable_flag, float3 &out_bent_n)
 {
   out_bent_n = N;
-#ifdef MAT_GEOM_WORLD
+#if defined(MAT_GEOM_WORLD) || !defined(GPU_FRAGMENT_SHADER)
   return 1.0f;
 #else
   int flags = int(goo_light_buf.gtao_params.w + 0.5f);
@@ -999,11 +976,16 @@ void goo_calc_shader_info(float3 position,
 
 void goo_screenspace_info(float3 viewPos, float4 &scene_col, float &scene_depth)
 {
+#ifdef GPU_FRAGMENT_SHADER
   float2 uv = clamp(
       drw_point_view_to_screen(float3(viewPos.x, viewPos.y, -viewPos.z)).xy, float2(0.0f), float2(1.0f));
   scene_col = textureLod(goo_scene_color_tx, uv, 0.0f);
   float depth = textureLod(goo_depth_tx, uv, 0.0f).r;
   scene_depth = -drw_depth_screen_to_view(depth);
+#else
+  scene_col = float4(0.0f);
+  scene_depth = 0.0f;
+#endif
 }
 
 float2 goo_rotate2d(float2 v, float a)
@@ -1020,6 +1002,7 @@ void goo_screenspace_curvature(float iiterations,
                                float &scene_curvature,
                                float &scene_rim)
 {
+#ifdef GPU_FRAGMENT_SHADER
   float2 uvs = clamp(drw_point_world_to_screen(g_data.P).xy, float2(0.0f), float2(1.0f));
   float2 texel_size = float2(1.0f / 1920.0f, 1.0f / 1080.0f);
   float mid_depth = drw_depth_screen_to_view(textureLod(goo_depth_tx, uvs, 0.0f).r);
@@ -1055,6 +1038,10 @@ void goo_screenspace_curvature(float iiterations,
 
   scene_curvature = -accum / length(texel_size) * i_samples;
   scene_rim = rim_accum / safe_scale * clamp_range;
+#else
+  scene_curvature = 0.0f;
+  scene_rim = 0.0f;
+#endif
 }
 
 /** \} */
@@ -1266,7 +1253,7 @@ float3 goo_eval_refraction(float3 N, float roughness, float ior, bool is_thin)
     }
   }
 
-#ifdef GOO_INDIRECT_READ
+#if defined(GOO_INDIRECT_READ) && defined(GPU_FRAGMENT_SHADER)
   float3 fallback_rad = goo_eval_env_direction(trace_P, T, r_clamped);
   bool do_ss_refract =
       ((goo_probe_buf.ssr_flags & (GOO_SSR_FLAG_ENABLED | GOO_SSR_FLAG_REFRACTION)) ==
@@ -1531,7 +1518,7 @@ float4 closure_to_rgba(Closure /*cl*/)
 
 void goo_store_surface_passes(int2 texel, float holdout, uint resource_id)
 {
-#if defined(GOO_PASS_WRITE) && !defined(MAT_GEOM_WORLD)
+#if defined(GOO_PASS_WRITE) && !defined(MAT_GEOM_WORLD) && defined(GPU_FRAGMENT_SHADER)
   if ((goo_material_flags & GOO_MAT_FLAG_NO_PASS_WRITE) != 0 ||
       (goo_probe_buf.capture_flags & GOO_CAPTURE_NO_PASS_WRITE) != 0)
   {

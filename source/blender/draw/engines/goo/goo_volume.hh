@@ -106,7 +106,7 @@ class VolumeModule {
   int3 resolve_dispatch_ = int3(1);
   int unf_sample_index_ = 0;
 
-  void ensure_render_targets(int2 render_extent);
+  bool ensure_render_targets(int2 render_extent);
   void free_render_targets();
 
  public:

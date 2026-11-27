@@ -14,13 +14,18 @@ on:
         default: "v5.2.4-goo"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   sync-release:
     name: Clean Release Evidence Assets & Sync Notes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: goo-release-publish
+      cancel-in-progress: false
 
     steps:
       - name: Delete evidence PNG assets and update release notes
@@ -28,19 +33,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag || 'v5.2.4-goo' }}
         run: |
-          set -o pipefail
-          {
-            set -euo pipefail
-            REPO="${{ github.repository }}"
-            gh release view "$RELEASE_TAG" --json assets --repo "$REPO" > "$RUNNER_TEMP/before-assets.json"
+          bash -euo pipefail <<'STEP_EOF' 2>&1 | tee "$RUNNER_TEMP/sync.log"
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "Invalid RELEASE_TAG: $RELEASE_TAG"
+            exit 1
+          fi
 
-            REPO="$REPO" python3 - <<'PY'
+          gh release view --json assets --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" > "$RUNNER_TEMP/before-assets.json"
+
+          python3 - <<'PY'
           import json
           import os
           import subprocess
           from pathlib import Path
 
-          repo = os.environ["REPO"]
+          repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["RELEASE_TAG"]
           base_url = f"https://github.com/{repo}/releases/download/{tag}"
 
@@ -54,7 +61,7 @@ jobs:
 
           for name in evidence_assets:
               subprocess.check_call([
-                  "gh", "release", "delete-asset", tag, name, "--yes", "--repo", repo,
+                  "gh", "release", "delete-asset", "--yes", "--repo", repo, "--", tag, name,
               ])
 
           lines = [
@@ -66,10 +73,7 @@ jobs:
               f"- **Linux x64 ([`blender-5.2.4-goo-linux-x64.tar.xz`]({base_url}/blender-5.2.4-goo-linux-x64.tar.xz), [`sha256`]({base_url}/blender-5.2.4-goo-linux-x64.tar.xz.sha256))**: Extract (`tar -xf blender-5.2.4-goo-linux-x64.tar.xz`) and run `./blender`.",
               "",
               "### Automated Verification",
-              "Full `tests/python/goo_engine_ci_test.py` suite passed (Goo 3.5 / 4.4 / stock 4.x `.blend` migration, all 13 Goo shader nodes, Bloom, GTAO, SSR + Refraction, SSS, Volumetrics, DoF, Motion Blur, Planar/Sphere/Volume LightProbes, Hair Curves, Light Groups, and stock `BLENDER_EEVEE` sanity):",
-              "- **macOS arm64 Release**: Apple Silicon Metal + full `blender_release.cmake` ad-hoc signed `.app` bundle",
-              "- **Windows x64 Release**: OpenGL (`llvmpipe`) + Vulkan (`lavapipe`)",
-              "- **Linux x64 Release**: OpenGL (`llvmpipe`) + Vulkan (`lavapipe`)",
+              "`tests/python/goo_engine_ci_test.py` (Goo 3.5 / 4.4 / stock 4.x `.blend` migration, all 13 Goo shader nodes, Bloom, GTAO, SSR + Refraction, SSS, Volumetrics, DoF, Motion Blur, Planar/Sphere/Volume LightProbes, Hair Curves, Light Groups, and stock `BLENDER_EEVEE` sanity). See workflow run summaries for per-backend CI GPU status.",
               "",
               f"See [**Verification Evidence Screenshots**](https://github.com/{repo}/blob/goo-port/README.md#verification-evidence-screenshots) in `README.md` for cross-platform rendered outputs.",
           ]
@@ -77,13 +81,14 @@ jobs:
           Path("release-body.md").write_text("\n".join(lines) + "\n")
           PY
 
-            gh release edit "$RELEASE_TAG" \
-              --title "Blender 5.2.4 LTS — Goo Engine (Windows x64, Linux x64 & macOS arm64)" \
-              --notes-file release-body.md \
-              --repo "$REPO"
+          gh release edit \
+            --title "Blender 5.2.4 LTS — Goo Engine (Windows x64, Linux x64 & macOS arm64)" \
+            --notes-file release-body.md \
+            --repo "$GITHUB_REPOSITORY" \
+            -- "$RELEASE_TAG"
 
-            gh release view "$RELEASE_TAG" --json assets --repo "$REPO" > "$RUNNER_TEMP/after-assets.json"
-            python3 - <<'PY'
+          gh release view --json assets --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" > "$RUNNER_TEMP/after-assets.json"
+          python3 - <<'PY'
           import json
           import os
           from pathlib import Path
@@ -95,8 +100,10 @@ jobs:
           summary = ", ".join(names)
           print(f"::notice title=Release Assets Cleaned::Remaining assets ({len(names)}): {summary}")
           PY
-          } 2>&1 | tee "$RUNNER_TEMP/sync.log" || {
+          STEP_EOF
+          STEP_RC=${PIPESTATUS[0]}
+          if [ "$STEP_RC" -ne 0 ]; then
             MSG="$(tail -n 30 "$RUNNER_TEMP/sync.log" | python3 -c 'import sys; s=sys.stdin.read()[-3500:]; print(s.replace("%","%25").replace("\r","%0D").replace("\n","%0A"), end="")')"
             echo "::error title=Sync Release Notes & Clean Assets::$MSG"
-            exit 1
-          }
+            exit "$STEP_RC"
+          fi

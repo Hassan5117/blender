@@ -50,11 +50,11 @@ void Bloom::init(const Scene *scene, int2 extent)
 
   /* Determine the iteration count. */
   const float min_dim = float(std::min(blit_size_.x, blit_size_.y));
-  const float max_iter = (radius - 8.0f) + std::log(min_dim) / std::log(2.0f);
-  const int max_iter_int = int(max_iter);
+  const float max_iter = (radius - 8.0f) + std::log2(std::max(1.0f, min_dim));
+  const int max_iter_int = int(std::floor(max_iter));
   iteration_len_ = std::clamp(max_iter_int, 1, MAX_BLOOM_STEP);
 
-  sample_scale_ = 0.5f + max_iter - float(max_iter_int);
+  sample_scale_ = std::max(0.0f, 0.5f + max_iter - float(max_iter_int));
   curve_threshold_ = float4(threshold - knee, knee * 2.0f, 0.25f / std::max(1e-5f, knee), threshold);
   color_ = float3(scene->eevee.bloom_color) * intensity;
 
@@ -116,7 +116,7 @@ void Bloom::render(Manager &manager,
                    gpu::Texture *source_tx,
                    gpu::FrameBuffer *target_fb)
 {
-  if (!enabled_) {
+  if (!enabled_ || source_tx == nullptr || target_fb == nullptr) {
     return;
   }
 

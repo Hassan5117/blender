@@ -71,6 +71,8 @@ class MotionBlurModule {
 
   int2 tile_extent_ = int2(1);
   int radius_tiles_ = 1;
+  int vel_cap_ = GOO_MAX_VELOCITY_OBJECTS;
+  int vel_count_ = 0;
   int3 tile_dispatch_ = int3(1);
   int3 dilate_dispatch_ = int3(1);
   int3 gather_dispatch_ = int3(1);

@@ -52,6 +52,11 @@ void main()
   g_data.curve_T = -pt.curve_T;
   g_data.curve_B = pt.curve_B;
   g_data.curve_N = pt.curve_N;
+  g_data.barycentric_coords = float2(0.0f);
+  g_data.barycentric_dists = float3(0.0f);
+  g_data.ray_depth = 0.0f;
+  g_data.ray_length = 0.0f;
+  g_data.ray_type = uchar(0);
 
   CurvesPoint cvert;
   cvert.curve_id = ws_pt.curve_id;

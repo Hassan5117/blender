@@ -11,7 +11,7 @@ void node_shader_info(float3 position,
                       float4 &ambient,
                       float &half_lambert)
 {
-#if defined(GOO_ENGINE) && !defined(GPU_VERTEX_SHADER)
+#if defined(GOO_ENGINE) && !defined(GPU_VERTEX_SHADER) && !defined(MAT_VOLUME)
   goo_calc_shader_info(
       position, normal, half_light, shadows, self_shadows, ambient, half_lambert);
 #else
@@ -34,7 +34,7 @@ void node_shader_info_light_groups(float3 position,
                                    float4 &ambient,
                                    float &half_lambert)
 {
-#if defined(GOO_ENGINE) && !defined(GPU_VERTEX_SHADER)
+#if defined(GOO_ENGINE) && !defined(GPU_VERTEX_SHADER) && !defined(MAT_VOLUME)
   goo_calc_shader_info(position,
                        normal,
                        floatBitsToInt(light_groups),

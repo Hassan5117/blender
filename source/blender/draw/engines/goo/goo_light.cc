@@ -169,7 +169,7 @@ void LightModule::begin_sync(const Scene *scene, float4 world_ambient, float ao_
 PassMain::Sub &LightModule::shadow_mat_sub_get(Manager &manager,
                                                const Material *ma,
                                                GPUMaterial *shadow_gpumat,
-                                               bool deferred,
+                                               bool /*deferred*/,
                                                bool is_curves)
 {
   return *shadow_mat_subs_.lookup_or_add_cb(shadow_gpumat, [&]() {
@@ -180,7 +180,7 @@ PassMain::Sub &LightModule::shadow_mat_sub_get(Manager &manager,
       state |= DRW_STATE_CULL_BACK;
     }
     sub.state_set(state);
-    sub.material_set(manager, shadow_gpumat, deferred);
+    sub.material_set(manager, shadow_gpumat, false);
     sub.bind_texture(RBUFS_UTILITY_TEX_SLOT, ShaderModule::get().utility_tx);
     sub.bind_ubo(GOO_LIGHT_UBO_SLOT, light_buf_);
     sub.bind_ubo(GOO_SHADOW_UBO_SLOT, shadow_buf_);

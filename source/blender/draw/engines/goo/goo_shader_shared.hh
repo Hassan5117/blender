@@ -180,6 +180,8 @@ struct [[host_shared]] GooMBlurBlock {
   float4 mblur_params;
   /** x: width; y: height; z: tile_x; w: tile_y. */
   int4 extent_params;
+  /** x: vel_count; y, z, w: unused. */
+  int4 vel_params;
 };
 
 struct [[host_shared]] GooVelocityObject {

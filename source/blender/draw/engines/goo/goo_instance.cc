@@ -266,7 +266,7 @@ void Instance::begin_sync()
     auto init_world_pass = [&](PassSimple &pass, DRWState state, bool is_capture) {
       pass.init();
       pass.state_set(state);
-      pass.material_set(*DRW_manager_get(), world_mat, deferred_compile);
+      pass.material_set(*DRW_manager_get(), world_mat, false);
       pass.bind_texture(RBUFS_UTILITY_TEX_SLOT, sh.utility_tx);
       pass.bind_ubo(GOO_LIGHT_UBO_SLOT, lights.light_buf());
       pass.bind_ubo(GOO_SHADOW_UBO_SLOT, lights.shadow_buf());
@@ -360,6 +360,8 @@ PassMain::Sub &Instance::material_sub_get(const Material *ma)
       state |= DRW_STATE_CULL_BACK;
     }
     sub.state_set(state);
+    sub.shader_set(ShaderModule::get().surface_flat.get());
+    sub.push_constant("world_color", world_color_);
     const float4 color = ma ? float4(ma->r, ma->g, ma->b, 1.0f) : float4(0.8f, 0.8f, 0.8f, 1.0f);
     sub.push_constant("base_color", color);
     return &sub;
@@ -376,8 +378,7 @@ void Instance::configure_material_sub(PassMain::Sub &sub,
                                       bool /*is_curves*/)
 {
   const Material *mat = ma ? ma : GPU_material_get_material(gpumat);
-  const bool deferred_compile = !is_image_render_ && !is_viewport_image_render_;
-  sub.material_set(manager, gpumat, deferred_compile);
+  sub.material_set(manager, gpumat, false);
   sub.bind_texture(RBUFS_UTILITY_TEX_SLOT, ShaderModule::get().utility_tx);
   sub.bind_ubo(GOO_LIGHT_UBO_SLOT, lights.light_buf());
   sub.bind_ubo(GOO_SHADOW_UBO_SLOT, lights.shadow_buf());
@@ -703,7 +704,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
   /* Node-tree materials. */
   const bool deferred_compile = !is_image_render_ && !is_viewport_image_render_;
   Material *mat_override = draw_ctx->view_layer ? draw_ctx->view_layer->mat_override : nullptr;
-  const int mat_count = std::max(1, BKE_object_material_count_eval(ob));
+  const int mat_count = BKE_object_material_used_with_fallback_eval(*ob);
   Vector<GPUMaterial *> gpumats(mat_count, nullptr);
   bool all_ready = true;
   for (int i = 0; i < mat_count; i++) {
@@ -720,7 +721,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
                              .z;
 
     for (int i : geoms.index_range()) {
-      if (geoms[i] == nullptr) {
+      if (geoms[i] == nullptr || i >= gpumats.size()) {
         continue;
       }
       Material *ma = mat_override ? mat_override : BKE_object_material_get_eval(ob, i + 1);
@@ -960,6 +961,7 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
     bloom.init(scene, render_extent_);
     bloom.sync();
     ssr.init_buffers(render_extent_, ssr_active, probes, lights);
+    sss.end_sync(render_extent_);
   }
 
   lights.render_shadows(manager);

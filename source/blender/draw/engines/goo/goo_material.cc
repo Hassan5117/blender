@@ -443,6 +443,29 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
         frag_gen << codegen.displacement.serialized;
         dependencies.extend(codegen.displacement.dependencies);
         frag_gen << "}\n\n";
+        frag_gen << "float3 displacement_bump()\n{\n";
+        frag_gen << "  constexpr float bump_filter_width = 0.1f;\n";
+        frag_gen << "  float2 dHd;\n";
+        frag_gen << "  dF_branch(dot(nodetree_displacement(), g_data.N + dF_impl(g_data.N)), bump_filter_width, dHd);\n";
+        frag_gen << "  float3 dPdx = gpu_dfdx(g_data.P) * derivative_scale_get();\n";
+        frag_gen << "  float3 dPdy = gpu_dfdy(g_data.P) * derivative_scale_get();\n";
+        frag_gen << "  float3 Rx = cross(dPdy, g_data.N);\n";
+        frag_gen << "  float3 Ry = cross(g_data.N, dPdx);\n";
+        frag_gen << "  float det = dot(dPdx, Rx);\n";
+        frag_gen << "  float3 surfgrad = dHd.x * Rx + dHd.y * Ry;\n";
+        frag_gen << "  float facing = FrontFacing ? 1.0f : -1.0f;\n";
+        frag_gen << "  float3 nb = bump_filter_width * abs(det) * g_data.N - facing * sign(det) * surfgrad;\n";
+        frag_gen << "  float nb_len = length(nb);\n";
+        frag_gen << "  return (nb_len > 1e-8f) ? (nb / nb_len) : g_data.N;\n";
+        frag_gen << "}\n\n";
+        frag_gen << "void fragment_displacement()\n{\n";
+        frag_gen << "#if defined(MAT_DISPLACEMENT_BUMP) && !defined(MAT_GEOM_CURVES)\n";
+        frag_gen << "  g_data.N = displacement_bump();\n";
+        frag_gen << "#endif\n";
+        frag_gen << "}\n\n";
+      }
+      else {
+        frag_gen << "void fragment_displacement() {}\n\n";
       }
 
       frag_gen << "Closure nodetree_surface(float closure_rand)\n{\n";
@@ -501,75 +524,9 @@ GPUMaterial *MaterialModule::world_get(World *wo, bool deferred_compilation)
   }
 }
 
-static uint64_t hash_mix_u64(uint64_t h, uint64_t val)
-{
-  h ^= val + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-  return h;
-}
-
-static uint64_t hash_float(uint64_t h, float f)
-{
-  uint32_t bits = 0;
-  std::memcpy(&bits, &f, sizeof(bits));
-  return hash_mix_u64(h, uint64_t(bits));
-}
-
-static bool collect_light_info_hash(const bNodeTree *ntree,
-                                    Set<const bNodeTree *> &visited,
-                                    uint64_t &io_hash,
-                                    bool &r_has_light_info)
-{
-  if (ntree == nullptr || !visited.add(ntree)) {
-    return false;
-  }
-  ntree->ensure_topology_cache();
-
-  const Span<const bNode *> li_nodes = ntree->nodes_by_type("ShaderNodeLightInfo"_ustr);
-  for (const bNode *node : li_nodes) {
-    r_has_light_info = true;
-    io_hash = hash_mix_u64(io_hash, uint64_t(reinterpret_cast<uintptr_t>(node->id)));
-    const Object *ob = id_cast<const Object *>(node->id);
-    if (ob != nullptr && ob->type == OB_LAMP && ob->data != nullptr) {
-      const Light *light = id_cast<const Light *>(ob->data);
-      io_hash = hash_float(io_hash, light->r);
-      io_hash = hash_float(io_hash, light->g);
-      io_hash = hash_float(io_hash, light->b);
-      io_hash = hash_float(io_hash, light->energy);
-    }
-  }
-
-  for (const bNode *group_node : ntree->nodes_by_type("ShaderNodeGroup"_ustr)) {
-    const bNodeTree *sub_tree = reinterpret_cast<const bNodeTree *>(group_node->id);
-    collect_light_info_hash(sub_tree, visited, io_hash, r_has_light_info);
-  }
-  return r_has_light_info;
-}
-
-void MaterialModule::invalidate_light_info_if_needed(Material *mat)
-{
-  if (mat == nullptr || mat->nodetree == nullptr) {
-    return;
-  }
-  Set<const bNodeTree *> visited;
-  uint64_t hash = 0xcbf29ce484222325ULL;
-  bool has_light_info = false;
-  collect_light_info_hash(mat->nodetree, visited, hash, has_light_info);
-  if (!has_light_info) {
-    light_info_hashes_.remove(mat);
-    return;
-  }
-  if (const uint64_t *prev = light_info_hashes_.lookup_ptr(mat)) {
-    if (*prev != hash) {
-      GPU_material_free(&mat->gpumaterial);
-    }
-  }
-  light_info_hashes_.add_overwrite(mat, hash);
-}
-
 GPUMaterial *MaterialModule::variant_get(Material *ma, uint64_t variant, bool deferred_compilation)
 {
   Material *mat = ma ? ma : BKE_material_default_surface();
-  invalidate_light_info_if_needed(mat);
   bNodeTree *ntree = mat->nodetree ? mat->nodetree : BKE_material_default_surface()->nodetree;
 
   GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(mat,

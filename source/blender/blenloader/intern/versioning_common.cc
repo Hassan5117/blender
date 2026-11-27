@@ -886,16 +886,20 @@ void do_versions_after_setup(Main *new_bmain,
 
 bool is_goo_blend_file(const FileData *fd, Main *bmain)
 {
-  if (bmain == nullptr || fd == nullptr || bmain->versionfile >= 500) {
+  if (bmain == nullptr || bmain->versionfile >= 500) {
     return false;
   }
 
-  if (DNA_struct_member_exists_with_alias(
-          fd->filesdna, "Light", "int", "light_group_bits[4]") ||
-      DNA_struct_exists_with_alias(fd->filesdna, "NodeShaderInfo") ||
-      DNA_struct_exists_with_alias(fd->filesdna, "NodeSdfPrimitive"))
-  {
-    return true;
+  if (fd != nullptr && fd->filesdna != nullptr) {
+    if (DNA_struct_member_exists_with_alias(
+            fd->filesdna, "Light", "int", "light_group_bits[4]") ||
+        DNA_struct_member_exists_with_alias(
+            fd->filesdna, "Material", "char", "check_shadow_id") ||
+        DNA_struct_exists_with_alias(fd->filesdna, "NodeShaderInfo") ||
+        DNA_struct_exists_with_alias(fd->filesdna, "NodeSdfPrimitive"))
+    {
+      return true;
+    }
   }
 
   for (Text &text : bmain->texts) {

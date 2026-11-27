@@ -37,6 +37,7 @@
 #include "BKE_anim_visualization.h"
 #include "BKE_animsys.h"
 #include "BKE_attribute.hh"
+#include "BKE_colorband.hh"
 #include "BKE_colortools.hh"
 #include "BKE_curves.hh"
 #include "BKE_idprop.hh"
@@ -925,120 +926,174 @@ void blo_do_versions_520(FileData *fd, Library * /*lib*/, Main *bmain)
   const bool is_goo_file = is_goo_blend_file(fd, bmain);
   version_goo_migrate_scenes_early(fd, bmain);
 
+  /* Goo 4.4's DNA_scene_defaults.h did not enable SCE_EEVEE_SHADOW_ENABLED, so migrated Goo 3.x/4.x
+   * files would otherwise open with shadows disabled in 5.2. */
+  if (is_goo_file && bmain->versionfile < 500) {
+    for (Scene &scene : bmain->scenes) {
+      if (STREQ(scene.r.engine, RE_engine_id_GOO_ENGINE)) {
+        scene.eevee.flag |= SCE_EEVEE_SHADOW_ENABLED;
+      }
+    }
+  }
+
   /* Goo Engine: bloom settings. Files from Goo 4.x already carry these members (read back by
    * name); files from stock Blender 4.2+ do not, so give them the Goo defaults. */
-  if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "float", "bloom_threshold"))
-  {
-    for (Scene &scene : bmain->scenes) {
-      copy_v3_fl(scene.eevee.bloom_color, 1.0f);
-      scene.eevee.bloom_threshold = 0.8f;
-      scene.eevee.bloom_knee = 0.5f;
-      scene.eevee.bloom_intensity = 0.05f;
-      scene.eevee.bloom_radius = 6.5f;
-      scene.eevee.bloom_clamp = 0.0f;
-      scene.eevee.flag &= ~SCE_EEVEE_BLOOM_ENABLED;
-    }
-  }
-
-  if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "float", "gtao_factor")) {
-    for (Scene &scene : bmain->scenes) {
-      if (scene.eevee.gtao_distance <= 0.0f) {
-        scene.eevee.gtao_distance = 0.2f;
+  if (fd != nullptr && fd->filesdna != nullptr) {
+    if (!DNA_struct_member_exists_with_alias(
+            fd->filesdna, "SceneEEVEE", "float", "bloom_threshold"))
+    {
+      for (Scene &scene : bmain->scenes) {
+        copy_v3_fl(scene.eevee.bloom_color, 1.0f);
+        scene.eevee.bloom_threshold = 0.8f;
+        scene.eevee.bloom_knee = 0.5f;
+        scene.eevee.bloom_intensity = 0.05f;
+        scene.eevee.bloom_radius = 6.5f;
+        scene.eevee.bloom_clamp = 0.0f;
+        scene.eevee.flag &= ~SCE_EEVEE_BLOOM_ENABLED;
       }
-      scene.eevee.gtao_factor = 1.0f;
-      scene.eevee.goo_gtao_quality = (scene.eevee.fast_gi_quality > 0.0f) ?
-                                         scene.eevee.fast_gi_quality :
-                                         0.25f;
-      scene.eevee.flag |= SCE_EEVEE_GTAO_BENT_NORMALS | SCE_EEVEE_GTAO_BOUNCE;
-      scene.eevee.flag &= ~SCE_EEVEE_GTAO_ENABLED;
     }
-  }
-  if (!DNA_struct_member_exists_with_alias(
-          fd->filesdna, "SceneEEVEE", "float", "goo_gtao_quality"))
-  {
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.goo_gtao_quality = is_goo_file ?
-                                         scene.eevee.fast_gi_quality :
-                                         ((scene.eevee.fast_gi_quality > 0.0f) ?
-                                              scene.eevee.fast_gi_quality :
-                                              0.25f);
+
+    if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "float", "gtao_factor")) {
+      for (Scene &scene : bmain->scenes) {
+        if (scene.eevee.gtao_distance <= 0.0f) {
+          scene.eevee.gtao_distance = 0.2f;
+        }
+        scene.eevee.gtao_factor = 1.0f;
+        scene.eevee.flag |= SCE_EEVEE_GTAO_BENT_NORMALS | SCE_EEVEE_GTAO_BOUNCE;
+        scene.eevee.flag &= ~SCE_EEVEE_GTAO_ENABLED;
+      }
     }
-  }
-  if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "float", "ssr_quality")) {
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.ssr_quality = 0.25f;
-      scene.eevee.ssr_max_roughness = 0.5f;
-      scene.eevee.ssr_thickness = 0.2f;
-      scene.eevee.ssr_border_fade = 0.075f;
-      scene.eevee.ssr_firefly_fac = 10.0f;
-      scene.eevee.flag |= SCE_EEVEE_SSR_HALF_RESOLUTION;
-      scene.eevee.flag &= ~SCE_EEVEE_SSR_REFRACTION;
+    if (!DNA_struct_member_exists_with_alias(
+            fd->filesdna, "SceneEEVEE", "float", "goo_gtao_quality"))
+    {
+      const bool has_legacy_gtao_quality = DNA_struct_member_exists_with_alias(
+          fd->filesdna, "SceneEEVEE", "float", "fast_gi_quality");
+      for (Scene &scene : bmain->scenes) {
+        scene.eevee.goo_gtao_quality = (is_goo_file && has_legacy_gtao_quality) ?
+                                           scene.eevee.fast_gi_quality :
+                                           0.25f;
+      }
     }
-  }
-  if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "int", "sss_samples")) {
-    for (Scene &scene : bmain->scenes) {
-      scene.eevee.sss_samples = 7;
-      scene.eevee.sss_jitter_threshold = 0.3f;
-      scene.eevee.bokeh_denoise_fac = 0.75f;
-      scene.eevee.flag |= SCE_EEVEE_VOLUMETRIC_LIGHTS;
+    if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "float", "ssr_quality")) {
+      for (Scene &scene : bmain->scenes) {
+        scene.eevee.ssr_quality = 0.25f;
+        scene.eevee.ssr_max_roughness = 0.5f;
+        scene.eevee.ssr_thickness = 0.2f;
+        scene.eevee.ssr_border_fade = 0.075f;
+        scene.eevee.ssr_firefly_fac = 10.0f;
+        scene.eevee.flag |= SCE_EEVEE_SSR_HALF_RESOLUTION;
+        scene.eevee.flag &= ~SCE_EEVEE_SSR_REFRACTION;
+      }
     }
-  }
-  if (!DNA_struct_member_exists_with_alias(fd->filesdna, "Light", "float", "contact_dist")) {
-    for (Light &light : bmain->lights) {
-      light.contact_dist = 0.2f;
-      light.contact_bias = 0.03f;
-      light.contact_thickness = 0.2f;
-      light.mode &= ~LA_SHAD_CONTACT;
+    if (!DNA_struct_member_exists_with_alias(fd->filesdna, "SceneEEVEE", "int", "sss_samples")) {
+      for (Scene &scene : bmain->scenes) {
+        scene.eevee.sss_samples = 7;
+        scene.eevee.sss_jitter_threshold = 0.3f;
+        scene.eevee.bokeh_denoise_fac = 0.75f;
+        scene.eevee.flag |= SCE_EEVEE_VOLUMETRIC_LIGHTS;
+      }
+    }
+    if (!DNA_struct_member_exists_with_alias(fd->filesdna, "Light", "float", "contact_dist")) {
+      for (Light &light : bmain->lights) {
+        light.contact_dist = 0.2f;
+        light.contact_bias = 0.03f;
+        light.contact_thickness = 0.2f;
+        light.mode &= ~LA_SHAD_CONTACT;
+      }
+    }
+
+    /* Goo Engine: light groups (bit 0 of word 3 is default group 0). */
+    if (!DNA_struct_member_exists_with_alias(fd->filesdna, "Light", "int", "light_group_bits[4]")) {
+      for (Light &la : bmain->lights) {
+        la.light_group_bits[0] = 0;
+        la.light_group_bits[1] = 0;
+        la.light_group_bits[2] = 0;
+        la.light_group_bits[3] = 1;
+      }
+    }
+    if (!DNA_struct_member_exists_with_alias(
+            fd->filesdna, "Material", "int", "light_group_bits[4]"))
+    {
+      for (Material &ma : bmain->materials) {
+        ma.light_group_bits[0] = 0;
+        ma.light_group_bits[1] = 0;
+        ma.light_group_bits[2] = 0;
+        ma.light_group_bits[3] = 1;
+      }
+    }
+    if (!DNA_struct_member_exists_with_alias(
+            fd->filesdna, "Material", "int", "light_group_shadow_bits[4]"))
+    {
+      for (Material &ma : bmain->materials) {
+        memcpy(ma.light_group_shadow_bits, ma.light_group_bits, sizeof(ma.light_group_shadow_bits));
+      }
     }
   }
 
-  /* Goo Engine: light groups (bit 0 of word 3 is default group 0). */
-  if (!DNA_struct_member_exists_with_alias(fd->filesdna, "Light", "int", "light_group_bits[4]")) {
-    for (Light &la : bmain->lights) {
-      la.light_group_bits[0] = 0;
-      la.light_group_bits[1] = 0;
-      la.light_group_bits[2] = 0;
-      la.light_group_bits[3] = 1;
-    }
-  }
-  if (!DNA_struct_member_exists_with_alias(
-          fd->filesdna, "Material", "int", "light_group_bits[4]"))
-  {
-    for (Material &ma : bmain->materials) {
-      ma.light_group_bits[0] = 0;
-      ma.light_group_bits[1] = 0;
-      ma.light_group_bits[2] = 0;
-      ma.light_group_bits[3] = 1;
-      ma.light_group_shadow_bits[0] = 0;
-      ma.light_group_shadow_bits[1] = 0;
-      ma.light_group_shadow_bits[2] = 0;
-      ma.light_group_shadow_bits[3] = 1;
-    }
-  }
-
-  /* Goo Engine: repair ShaderNodeTwirl & pre-4.0 ShaderNodeShaderInfo storage if missing. */
-  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 502, 47)) {
-    FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
-      if (ntree->type == NTREE_SHADER) {
-        for (bNode &node : ntree->nodes) {
-          if (node.type_legacy == SH_NODE_TWIRL && node.storage == nullptr) {
+  /* Goo Engine: repair missing Goo shader node storages idempotently on load. */
+  FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
+    if (ntree->type == NTREE_SHADER) {
+      for (bNode &node : ntree->nodes) {
+        if (node.storage != nullptr) {
+          continue;
+        }
+        switch (node.type_legacy) {
+          case SH_NODE_TWIRL: {
             NodeTwirl *storage = MEM_new<NodeTwirl>(__func__);
             BKE_texture_mapping_default(&storage->base.tex_mapping, TEXMAP_TYPE_POINT);
             BKE_texture_colormapping_default(&storage->base.color_mapping);
             node.storage = storage;
+            break;
           }
-          else if (node.type_legacy == SH_NODE_SHADER_INFO && node.storage == nullptr) {
+          case SH_NODE_SHADER_INFO: {
             NodeShaderInfo *shinfo = MEM_new<NodeShaderInfo>(__func__);
             shinfo->light_group_bits[3] = 1;
             shinfo->light_group_shadow_bits[3] = 1;
             shinfo->use_own_light_groups = 0;
             node.storage = shinfo;
+            break;
           }
+          case SH_NODE_SDF_PRIMITIVE: {
+            NodeSdfPrimitive *sdf = MEM_new<NodeSdfPrimitive>(__func__);
+            BKE_texture_mapping_default(&sdf->base.tex_mapping, TEXMAP_TYPE_POINT);
+            BKE_texture_colormapping_default(&sdf->base.color_mapping);
+            sdf->mode = SHD_SDF_3D_SPHERE;
+            sdf->invert = 0;
+            node.storage = sdf;
+            break;
+          }
+          case SH_NODE_SDF_OP: {
+            NodeSdfOp *sdf = MEM_new<NodeSdfOp>(__func__);
+            sdf->operation = SHD_SDF_OP_UNION;
+            sdf->invert = 0;
+            node.storage = sdf;
+            break;
+          }
+          case SH_NODE_SDF_VECTOR_OP: {
+            NodeSdfVectorOp *sdf = MEM_new<NodeSdfVectorOp>(__func__);
+            sdf->operation = SHD_SDF_VEC_OP_GRID;
+            sdf->axis = SHD_SDF_AXIS_XYZ;
+            node.storage = sdf;
+            break;
+          }
+          case SH_NODE_TEX_HEXAGON: {
+            NodeTexHexagon *tex = MEM_new<NodeTexHexagon>(__func__);
+            BKE_texture_mapping_default(&tex->base.tex_mapping, TEXMAP_TYPE_POINT);
+            BKE_texture_colormapping_default(&tex->base.color_mapping);
+            node.storage = tex;
+            break;
+          }
+          case SH_NODE_OKLAB_COLOR_RAMP: {
+            node.storage = BKE_colorband_add(true);
+            break;
+          }
+          default:
+            break;
         }
       }
     }
-    FOREACH_NODETREE_END;
   }
+  FOREACH_NODETREE_END;
 
   /**
    * Always bump subversion in BKE_blender_version.h when adding versioning

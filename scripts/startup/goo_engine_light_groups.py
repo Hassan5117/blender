@@ -17,6 +17,8 @@ from ctypes import c_int32
 
 SIZEOF_INT = 32
 MAX_LIGHT_GROUP_BIT = 127
+_SYNCING = False
+_LINK_ITEMS_CACHE = []
 
 
 def set_bit(vec, bit):
@@ -28,22 +30,29 @@ def set_bit(vec, bit):
 
 
 def map_bits(data, mapping):
-    data.light_group_bits = (0, 0, 0, 0)
+    new_bits = [0, 0, 0, 0]
     is_mat = isinstance(data, (Material, ShaderNodeShaderInfo))
-    if is_mat:
-        data.light_group_shadow_bits = data.light_group_bits
+    new_shadow_bits = [0, 0, 0, 0] if is_mat else None
 
     for grp in data.light_groups.groups:
         index = mapping.get(grp.name)
         if index is not None:
-            set_bit(data.light_group_bits, index)
+            set_bit(new_bits, index)
             if is_mat and not grp.ignore_shadow:
-                set_bit(data.light_group_shadow_bits, index)
+                set_bit(new_shadow_bits, index)
 
     if data.light_groups.use_default:
-        set_bit(data.light_group_bits, MAX_LIGHT_GROUP_BIT)
+        set_bit(new_bits, MAX_LIGHT_GROUP_BIT)
         if is_mat and not data.light_groups.ignore_default_shadow:
-            set_bit(data.light_group_shadow_bits, MAX_LIGHT_GROUP_BIT)
+            set_bit(new_shadow_bits, MAX_LIGHT_GROUP_BIT)
+
+    bits_tuple = tuple(new_bits)
+    if tuple(data.light_group_bits) != bits_tuple:
+        data.light_group_bits = bits_tuple
+    if is_mat:
+        shadow_tuple = tuple(new_shadow_bits)
+        if tuple(data.light_group_shadow_bits) != shadow_tuple:
+            data.light_group_shadow_bits = shadow_tuple
 
 
 def iter_light_group_owners():
@@ -62,20 +71,29 @@ def iter_light_group_owners():
 
 
 def sync_light_groups():
-    light_names = set()
+    global _SYNCING
+    if _SYNCING:
+        return
+    _SYNCING = True
+    try:
+        light_names = set()
 
-    for light in bpy.data.lights:
-        for grp in light.light_groups.groups:
-            light_names.add(grp.name)
+        for light in bpy.data.lights:
+            for grp in light.light_groups.groups:
+                light_names.add(grp.name)
 
-    if len(light_names) >= MAX_LIGHT_GROUP_BIT:
-        print("WARNING: Max number of light groups (127) reached. Some Light Groups will not be included.")
+        if len(light_names) > MAX_LIGHT_GROUP_BIT:
+            print("WARNING: Max number of light groups (127) reached. Some Light Groups will not be included.")
 
-    # Assign bit numbers - default group is reserved at 127.
-    bit_mapping = {name: index for index, name in enumerate(sorted(light_names))}
+        # Assign bit numbers - default group is reserved at 127.
+        bit_mapping = {
+            name: index for index, name in enumerate(sorted(light_names)[:MAX_LIGHT_GROUP_BIT])
+        }
 
-    for data in iter_light_group_owners():
-        map_bits(data, bit_mapping)
+        for data in iter_light_group_owners():
+            map_bits(data, bit_mapping)
+    finally:
+        _SYNCING = False
 
 
 def update_handler(_s, _c):
@@ -89,20 +107,23 @@ def sync_handler(*_):
 
 @persistent
 def sync_dg_handler(_scn, dg):
-    if dg.mode == 'RENDER':
+    if _SYNCING or dg.mode == 'RENDER':
+        return
+    if not any(scn.render.engine == 'GOO_ENGINE' for scn in bpy.data.scenes):
         return
 
     for update in dg.updates:
         uid = update.id
         if not uid:
             continue
-        if isinstance(uid, (Material, Light)):
+        if isinstance(uid, (Material, Light, ShaderNodeTree)):
             sync_light_groups()
             return
 
 
 def rename_group(data, src, tgt):
-    if getattr(data, "library", False):
+    owner_id = data.id_data if hasattr(data, "id_data") else data
+    if getattr(owner_id, "library", None) is not None:
         return
     for grp in data.light_groups.groups:
         if grp.name == src:
@@ -115,8 +136,12 @@ def get_name(self):
 
 def set_name(self, value):
     orig_name = self.name
+    value = value.strip()
+    if not value or value == orig_name or value in get_name_set():
+        return
     for data in iter_light_group_owners():
         rename_group(data, orig_name, value)
+    sync_light_groups()
 
 
 class LightGroup(PropertyGroup):
@@ -133,17 +158,19 @@ class LightGroup(PropertyGroup):
 
 class LightGroups(PropertyGroup):
     groups: CollectionProperty(type=LightGroup)
-    group_index: IntProperty(name="Active Light Group", update=update_handler)
+    group_index: IntProperty(name="Active Light Group", options=set())
     use_default: BoolProperty(
         name="Use default Light Group",
         default=True,
         description="Use builtin default light group",
+        options=set(),
         update=update_handler,
     )
     ignore_default_shadow: BoolProperty(
         name="Ignore default Light Group shadows",
         default=False,
         description="Ignore default light group shadows",
+        options=set(),
         update=update_handler,
     )
 
@@ -201,7 +228,7 @@ def get_groups(obj):
     if obj is None:
         return None
     if obj.type == 'LIGHT':
-        return obj.data.light_groups
+        return obj.data.light_groups if obj.data is not None else None
     mat = obj.active_material
     if not mat and obj.material_slots:
         mat = obj.material_slots[0].material
@@ -221,6 +248,35 @@ def get_groups_ctx(ctx):
     return get_groups(getattr(ctx, "object", None))
 
 
+def _draw_groups(layout, groups, show_shadow):
+    row = layout.row()
+    row.template_list(
+        "MAT_UL_LightGroupList",
+        "",
+        groups,
+        "groups",
+        groups,
+        "group_index",
+        rows=5,
+        type='DEFAULT',
+    )
+    col = row.column(align=True)
+    col.operator("light_groups.link", icon='LINKED', text="")
+    col.operator("light_groups.unlink", icon='UNLINKED', text="")
+    col.separator()
+    col.operator("light_groups.new", icon='ADD', text="")
+    col.operator("light_groups.remove", icon='X', text="")
+    col.separator()
+    col.operator("light_groups.resync", icon='FILE_REFRESH', text="")
+
+    row = layout.row()
+    row.prop(groups, "use_default", text="Use Default Group")
+    if show_shadow:
+        row = row.row()
+        row.enabled = groups.use_default
+        row.prop(groups, "ignore_default_shadow", text="Ignore Default Shadows")
+
+
 class ALightGroupPanel(Panel):
     bl_label = "Light Groups"
     bl_space_type = 'PROPERTIES'
@@ -230,36 +286,14 @@ class ALightGroupPanel(Panel):
         return get_groups_ctx(ctx)
 
     def draw(self, ctx):
-        layout = self.layout
         groups = self.get_groups(ctx)
         if groups is None:
             return
-        row = layout.row()
-        row.template_list(
-            "MAT_UL_LightGroupList",
-            "",
+        _draw_groups(
+            self.layout,
             groups,
-            "groups",
-            groups,
-            "group_index",
-            rows=5,
-            type='DEFAULT',
+            self.bl_context != "data" or self.bl_space_type == 'NODE_EDITOR',
         )
-        col = row.column(align=True)
-        col.operator("light_groups.link", icon='LINKED', text="")
-        col.operator("light_groups.unlink", icon='UNLINKED', text="")
-        col.separator()
-        col.operator("light_groups.new", icon='ADD', text="")
-        col.operator("light_groups.remove", icon='X', text="")
-        col.separator()
-        col.operator("light_groups.resync", icon='FILE_REFRESH', text="")
-
-        row = layout.row()
-        row.prop(groups, "use_default", text="Use Default Group")
-        if self.bl_context != "data" or self.bl_space_type == 'NODE_EDITOR':
-            row = row.row()
-            row.enabled = groups.use_default
-            row.prop(groups, "ignore_default_shadow", text="Ignore Default Shadows")
 
 
 class OBJ_PT_MLightGroupPanel(ALightGroupPanel):
@@ -316,6 +350,16 @@ class NOD_PT_LightGroupPanel(ALightGroupPanel):
             return node.light_groups
         return None
 
+    def draw(self, ctx):
+        node = getattr(ctx, "active_node", None)
+        if not isinstance(node, ShaderNodeShaderInfo):
+            return
+        layout = self.layout
+        layout.prop(node, "use_own_light_groups", text="Use Own Light Groups")
+        col = layout.column()
+        col.enabled = node.use_own_light_groups
+        _draw_groups(col, node.light_groups, True)
+
 
 class LightGroupOp(Operator):
     bl_options = {'UNDO'}
@@ -368,9 +412,11 @@ class MAT_OT_NewLightGroup(LightGroupOp):
 
 
 def _link_light_group_items(_self, ctx):
+    global _LINK_ITEMS_CACHE
     current = get_groups_ctx(ctx)
     existing = current.groups if current is not None else ()
-    return sorted([(x, x, x) for x in get_name_set() if x not in existing])
+    _LINK_ITEMS_CACHE = sorted([(x, x, x) for x in get_name_set() if x not in existing])
+    return _LINK_ITEMS_CACHE
 
 
 class MAT_OT_LinkLightGroup(LightGroupOp):
@@ -383,11 +429,11 @@ class MAT_OT_LinkLightGroup(LightGroupOp):
 
     def invoke(self, context, _event):
         context.window_manager.invoke_search_popup(self)
-        return {'FINISHED'}
+        return {'RUNNING_MODAL'}
 
     def execute(self, ctx):
         lgs = self.get_groups(ctx)
-        if lgs is None or not self.name:
+        if lgs is None or not self.name or self.name in lgs.groups:
             return {'CANCELLED'}
         new = lgs.groups.add()
         new.name = self.name
@@ -413,11 +459,14 @@ class MAT_OT_DeleteLightGroup(LightGroupSelectionOp):
         grp_name = lgs.groups[lgs.group_index].name
 
         for data in iter_light_group_owners():
+            owner_id = data.id_data if hasattr(data, "id_data") else data
+            if getattr(owner_id, "library", None) is not None:
+                continue
             if grp_name not in data.light_groups.groups:
                 continue
             data.light_groups.groups.remove(data.light_groups.groups.find(grp_name))
 
-        lgs.group_index = max(-1, lgs.group_index - 1)
+        lgs.group_index = min(lgs.group_index, len(lgs.groups) - 1)
 
         sync_light_groups()
         return {'FINISHED'}
@@ -434,7 +483,7 @@ class MAT_OT_UnlinkLightGroup(LightGroupSelectionOp):
             return {'CANCELLED'}
         lgs.groups.remove(lgs.group_index)
 
-        lgs.group_index = max(-1, lgs.group_index - 1)
+        lgs.group_index = min(lgs.group_index, len(lgs.groups) - 1)
 
         sync_light_groups()
         return {'FINISHED'}
@@ -475,6 +524,8 @@ def register():
 
     bpy.app.handlers.render_init.append(sync_handler)
     bpy.app.handlers.load_post.append(sync_handler)
+    bpy.app.handlers.undo_post.append(sync_handler)
+    bpy.app.handlers.redo_post.append(sync_handler)
     bpy.app.handlers.depsgraph_update_post.append(sync_dg_handler)
 
 
@@ -482,6 +533,8 @@ def unregister():
     for handler_list, fn in (
         (bpy.app.handlers.render_init, sync_handler),
         (bpy.app.handlers.load_post, sync_handler),
+        (bpy.app.handlers.undo_post, sync_handler),
+        (bpy.app.handlers.redo_post, sync_handler),
         (bpy.app.handlers.depsgraph_update_post, sync_dg_handler),
     ):
         if fn in handler_list:

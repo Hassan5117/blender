@@ -946,7 +946,9 @@ void blo_do_versions_420(FileData *fd, Library * /*lib*/, Main *bmain)
   }
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 402, 24)) {
-    if (!DNA_struct_member_exists(fd->filesdna, "Material", "char", "thickness_mode")) {
+    if (!is_goo_blend_file(fd, bmain) &&
+        !DNA_struct_member_exists(fd->filesdna, "Material", "char", "thickness_mode"))
+    {
       for (Material &material : bmain->materials) {
         if (material.blend_flag & MA_BL_TRANSLUCENCY) {
           /* EEVEE Legacy used thickness from shadow map when translucency was on. */
@@ -1050,7 +1052,7 @@ void blo_do_versions_420(FileData *fd, Library * /*lib*/, Main *bmain)
   }
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 402, 31)) {
-    if (!all_scenes_use(bmain, {RE_engine_id_GOO_ENGINE})) {
+    if (!is_goo_blend_file(fd, bmain)) {
       bool only_uses_eevee_legacy_or_workbench = true;
       for (Scene &scene : bmain->scenes) {
         if (!STR_ELEM(
@@ -1159,7 +1161,7 @@ void blo_do_versions_420(FileData *fd, Library * /*lib*/, Main *bmain)
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 402, 39)) {
     /* Unify cast shadow property with Cycles. */
-    if (!all_scenes_use(bmain, {RE_engine_id_BLENDER_EEVEE, RE_engine_id_GOO_ENGINE})) {
+    if (!is_goo_blend_file(fd, bmain) && !all_scenes_use(bmain, {RE_engine_id_BLENDER_EEVEE})) {
       const Light default_light;
       for (Light &light : bmain->lights) {
         IDProperty *clight = version_cycles_properties_from_ID(&light.id);

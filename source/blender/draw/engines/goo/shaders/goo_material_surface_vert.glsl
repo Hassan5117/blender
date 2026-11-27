@@ -28,6 +28,17 @@ void main()
   g_data.N = interp.N;
   g_data.Ni = interp.N;
   g_data.Ng = interp.N;
+  g_data.curve_T = float3(0.0f);
+  g_data.curve_B = float3(0.0f);
+  g_data.curve_N = float3(0.0f);
+  g_data.barycentric_coords = float2(0.0f);
+  g_data.barycentric_dists = float3(0.0f);
+  g_data.hair_diameter = 0.0f;
+  g_data.hair_strand_id = 0;
+  g_data.ray_depth = 0.0f;
+  g_data.ray_length = 0.0f;
+  g_data.ray_type = uchar(0);
+  g_data.is_strand = false;
 
   MeshVertex vert;
   vert.lP = pos;

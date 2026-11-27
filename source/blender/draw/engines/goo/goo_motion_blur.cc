@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "BLI_math_base.hh"
+#include "BLI_math_bits.h"
 
 #include "DEG_depsgraph_query.hh"
 
@@ -53,7 +54,8 @@ void MotionBlurModule::begin_sync(const Scene *scene, const ViewLayer *vl, bool 
   max_blur_px_ = float(std::max(1, scene->eevee.motion_blur_max));
   depth_scale_ = std::max(scene->eevee.motion_blur_depth_scale, 0.01f);
 
-  for (int i = 0; i < GOO_MAX_VELOCITY_OBJECTS; i++) {
+  vel_count_ = 0;
+  for (int i = 0; i < vel_cap_; i++) {
     vel_buf_[i].prev_obmat = float4x4::identity();
     vel_buf_[i].next_obmat = float4x4::identity();
   }
@@ -169,12 +171,23 @@ void MotionBlurModule::sync_object(const ObjectRef &ob_ref,
     next_mat = next_step_.orig_object_mats.lookup_default(orig, ob_ref.object->object_to_world());
   }
 
+  constexpr uint kMaxVelCap = 65536u;
   const int64_t count = handle.id_range().size();
   for (int64_t i = 0; i < count; i++) {
     const uint rid = handle.sub_handle(int(i)).index();
-    if (rid < uint(GOO_MAX_VELOCITY_OBJECTS)) {
+    if (rid < kMaxVelCap) {
+      if (int(rid) >= vel_cap_) {
+        const int new_cap = int(std::min<uint64_t>(kMaxVelCap, power_of_2_max_u(rid + 1)));
+        vel_buf_.resize(new_cap);
+        for (int j = vel_cap_; j < new_cap; j++) {
+          vel_buf_[j].prev_obmat = float4x4::identity();
+          vel_buf_[j].next_obmat = float4x4::identity();
+        }
+        vel_cap_ = new_cap;
+      }
       vel_buf_[rid].prev_obmat = prev_mat;
       vel_buf_[rid].next_obmat = next_mat;
+      vel_count_ = std::max(vel_count_, int(rid) + 1);
     }
   }
 
@@ -202,12 +215,23 @@ void MotionBlurModule::sync_curves(const ObjectRef &ob_ref,
     next_mat = next_step_.orig_object_mats.lookup_default(orig, ob_ref.object->object_to_world());
   }
 
+  constexpr uint kMaxVelCap = 65536u;
   const int64_t count = handle.id_range().size();
   for (int64_t i = 0; i < count; i++) {
     const uint rid = handle.sub_handle(int(i)).index();
-    if (rid < uint(GOO_MAX_VELOCITY_OBJECTS)) {
+    if (rid < kMaxVelCap) {
+      if (int(rid) >= vel_cap_) {
+        const int new_cap = int(std::min<uint64_t>(kMaxVelCap, power_of_2_max_u(rid + 1)));
+        vel_buf_.resize(new_cap);
+        for (int j = vel_cap_; j < new_cap; j++) {
+          vel_buf_[j].prev_obmat = float4x4::identity();
+          vel_buf_[j].next_obmat = float4x4::identity();
+        }
+        vel_cap_ = new_cap;
+      }
       vel_buf_[rid].prev_obmat = prev_mat;
       vel_buf_[rid].next_obmat = next_mat;
+      vel_count_ = std::max(vel_count_, int(rid) + 1);
     }
   }
 
@@ -270,6 +294,7 @@ void MotionBlurModule::render(Manager &manager,
   const float jitter_seed = std::fmod(float(sample_index) * 0.61803399f, 1.0f);
   mblur_buf_.mblur_params = float4(max_blur_px_, depth_scale_, jitter_seed, 1.0f);
   mblur_buf_.extent_params = int4(safe_ext.x, safe_ext.y, tile_ext.x, tile_ext.y);
+  mblur_buf_.vel_params = int4(vel_count_, 0, 0, 0);
   mblur_buf_.push_update();
 
   tile_extent_ = tile_ext;

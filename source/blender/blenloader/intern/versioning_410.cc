@@ -855,7 +855,7 @@ void blo_do_versions_410(FileData *fd, Library * /*lib*/, Main *bmain)
   }
 
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 401, 5)) {
-    if (!all_scenes_use(bmain, {RE_engine_id_GOO_ENGINE})) {
+    if (!is_goo_blend_file(fd, bmain)) {
       /* Unify Material::blend_shadow and Cycles.use_transparent_shadows into the
        * Material::blend_flag. */
       bool is_eevee = all_scenes_use(
