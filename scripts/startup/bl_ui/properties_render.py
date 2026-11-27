@@ -352,8 +352,9 @@ class RENDER_PT_eevee_volumes(RenderButtonsPanel, Panel):
         col.prop(props, "volumetric_samples", text="Steps")
         col.prop(props, "volumetric_sample_distribution", text="Distribution")
 
-        col = layout.column()
-        col.prop(props, "volumetric_ray_depth", text="Max Depth")
+        if context.engine == 'BLENDER_EEVEE':
+            col = layout.column()
+            col.prop(props, "volumetric_ray_depth", text="Max Depth")
 
 
 class RENDER_PT_eevee_volumes_range(RenderButtonsPanel, Panel):

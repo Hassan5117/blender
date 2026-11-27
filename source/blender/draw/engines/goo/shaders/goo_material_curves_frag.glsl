@@ -24,13 +24,13 @@ void goo_init_globals_curves()
 
   float3 V = drw_world_incident_vector(g_data.P);
   g_data.curve_T = -curve_interp.tangent;
-  g_data.curve_B = cross(V, g_data.curve_T);
+  g_data.curve_B = safe_normalize(cross(V, g_data.curve_T));
   g_data.curve_N = safe_normalize(cross(g_data.curve_T, g_data.curve_B));
 
   g_data.is_strand = true;
   g_data.hair_diameter = curve_interp.radius * 2.0f;
   g_data.hair_strand_id = curve_interp_flat.strand_id;
-  g_data.ray_type = uchar(0); /* RAY_TYPE_CAMERA */
+  g_data.ray_type = uchar(RAY_TYPE_CAMERA);
   g_data.ray_depth = 0.0f;
   g_data.ray_length = distance(g_data.P, drw_view_position());
   g_data.barycentric_coords = float2(0.0f);

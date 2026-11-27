@@ -26,12 +26,9 @@ namespace blender::goo {
 
 class MaterialModule {
  private:
-  World *default_world_ = nullptr;
-
   GPUMaterial *variant_get(Material *ma, uint64_t variant, bool deferred_compilation);
 
  public:
-  ~MaterialModule();
 
   /**
    * Return a compiled material for `ma`, or nullptr if it is still compiling or failed

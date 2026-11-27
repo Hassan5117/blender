@@ -33,8 +33,7 @@ void main()
   float3 center_irrad = layer0.rgb;
   float3 center_albedo = layer1.rgb;
   float center_obj_id = layer1.a;
-  float max_albedo = max(1e-6f, max(center_albedo.r, max(center_albedo.g, center_albedo.b)));
-  float3 burley_A = center_albedo / max_albedo;
+  float3 burley_A = clamp(center_albedo, float3(0.0f), float3(1.0f));
   float3 burley_s = 1.9f - burley_A + 3.5f * ((burley_A - 0.8f) * (burley_A - 0.8f));
   /* Principled BSDF & SSS nodes scale sss_radius by 4*PI for Random Walk; match EEVEE burley_setup. */
   float3 burley_l = (0.25f * 0.31830988618379067f) * max(layer2.rgb, float3(0.0f));

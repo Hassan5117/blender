@@ -107,13 +107,6 @@ class NODE_MT_shader_node_input_base(node_add_menu.NodeMenu):
         self.node_operator_with_outputs(
             context,
             layout,
-            "ShaderNodeLightInfo",
-            ["Light Color", "Light Power", "Perceptual Power"],
-            poll=object_shader_nodes_poll(context) and goo_shader_nodes_poll(context),
-        )
-        self.node_operator_with_outputs(
-            context,
-            layout,
             "ShaderNodeLightPath",
             [
                 "Is Camera Ray",
@@ -149,25 +142,6 @@ class NODE_MT_shader_node_input_base(node_add_menu.NodeMenu):
             poll=object_material_shader_nodes_poll(context)
         )
         self.node_operator(layout, "ShaderNodeRaycast", poll=object_material_shader_nodes_poll(context))
-        self.node_operator(
-            layout,
-            "ShaderNodeCurvature",
-            poll=object_shader_nodes_poll(context) and goo_shader_nodes_poll(context),
-        )
-        self.node_operator_with_outputs(
-            context,
-            layout,
-            "ShaderNodeScreenspaceInfo",
-            ["Scene Color", "Scene Depth"],
-            poll=object_shader_nodes_poll(context) and goo_shader_nodes_poll(context),
-        )
-        self.node_operator_with_outputs(
-            context,
-            layout,
-            "ShaderNodeShaderInfo",
-            ["Diffuse Shading", "Cast Shadows", "Self Shadows", "Ambient Lighting", "Half-lambert factor"],
-            poll=object_shader_nodes_poll(context) and goo_shader_nodes_poll(context),
-        )
         self.node_operator_with_outputs(context, layout, "GeometryNodeInputSceneTime", ["Frame", "Seconds"])
         self.node_operator(layout, "ShaderNodeTangent")
         self.node_operator_with_outputs(
@@ -350,11 +324,6 @@ class NODE_MT_shader_node_shader_base(node_add_menu.NodeMenu):
             "ShaderNodeBsdfTransparent",
             poll=object_material_shader_nodes_poll(context),
         )
-        self.node_operator(
-            layout,
-            "ShaderNodeSetDepth",
-            poll=object_material_shader_nodes_poll(context) and goo_shader_nodes_poll(context),
-        )
 
         layout.separator()
 
@@ -392,7 +361,11 @@ class NODE_MT_shader_node_color_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "ShaderNodeBlackbody")
         self.node_operator(layout, "ShaderNodeBrightContrast")
         self.node_operator(layout, "ShaderNodeValToRGB")
-        self.node_operator(layout, "ShaderNodeOKLabColorRamp")
+        self.node_operator(
+            layout,
+            "ShaderNodeOKLabColorRamp",
+            poll=(context.engine == 'BLENDER_EEVEE'),
+        )
         self.node_operator(layout, "ShaderNodeGamma")
         self.node_operator(layout, "ShaderNodeHueSaturation")
         self.node_operator(layout, "ShaderNodeInvert")
@@ -413,7 +386,7 @@ class NODE_MT_shader_node_color_base(node_add_menu.NodeMenu):
 class NODE_MT_shader_node_texture_base(node_add_menu.NodeMenu):
     bl_label = "Texture"
 
-    def draw(self, _context):
+    def draw(self, context):
         layout = self.layout
 
         self.node_operator(layout, "ShaderNodeTexBrick")
@@ -421,7 +394,11 @@ class NODE_MT_shader_node_texture_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "ShaderNodeTexEnvironment")
         self.node_operator(layout, "ShaderNodeTexGabor")
         self.node_operator(layout, "ShaderNodeTexGradient")
-        self.node_operator(layout, "ShaderNodeTexHexagon")
+        self.node_operator(
+            layout,
+            "ShaderNodeTexHexagon",
+            poll=(context.engine == 'BLENDER_EEVEE'),
+        )
         self.node_operator(layout, "ShaderNodeTexIES")
         self.node_operator(layout, "ShaderNodeTexImage")
         self.node_operator(layout, "ShaderNodeTexMagic")
@@ -568,7 +545,7 @@ class NODE_MT_shader_node_goo_engine_base(node_add_menu.NodeMenu):
             layout,
             "ShaderNodeLightInfo",
             ["Light Color", "Light Power", "Perceptual Power"],
-            poll=is_object,
+            poll=is_object or world_shader_nodes_poll(context),
         )
         self.node_operator(
             layout,

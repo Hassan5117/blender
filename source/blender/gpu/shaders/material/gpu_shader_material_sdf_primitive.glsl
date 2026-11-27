@@ -51,15 +51,15 @@ float sdf_2d_rhombus(float2 p, float2 w)
 
 float sdf_2d_isosceles(float2 p, float2 q)
 {
-  if (length(q) == 0.0f) {
+  if (dot(q, q) == 0.0f) {
     return length(p);
   }
   p.x = abs(p.x);
   q.y = -q.y;
   p.y += q.y * 0.5f;
   q.x *= 0.5f;
-  float2 a = p - q * clamp(dot(p, q) / dot(q, q), 0.0f, 1.0f);
-  float2 b = p - q * float2(clamp(p.x / q.x, 0.0f, 1.0f), 1.0f);
+  float2 a = p - q * clamp(safe_divide(dot(p, q), dot(q, q)), 0.0f, 1.0f);
+  float2 b = p - q * float2(clamp(safe_divide(p.x, q.x), 0.0f, 1.0f), 1.0f);
   float s = -sign(q.y);
   float2 d = min(float2(dot(a, a), s * (p.x * q.y - p.y * q.x)), float2(dot(b, b), s * (p.y - q.y)));
   return -sdf_safe_sqrt(d.x) * sign(d.y);
@@ -95,7 +95,7 @@ float sdf_2d_trapezoid(float2 p, float w2, float h, float w1)
   float2 k2 = float2(r2 - r1, 2.0f * he);
   p.x = abs(p.x);
   float2 ca = float2(p.x - min(p.x, (p.y < 0.0f) ? r1 : r2), abs(p.y) - he);
-  float2 cb = p - k1 + k2 * clamp(dot(k1 - p, k2) / sdf_dot2(k2), 0.0f, 1.0f);
+  float2 cb = p - k1 + k2 * clamp(safe_divide(dot(k1 - p, k2), sdf_dot2(k2)), 0.0f, 1.0f);
   float s = ((cb.x < 0.0f) && (ca.y < 0.0f)) ? -1.0f : 1.0f;
   return s * sdf_safe_sqrt(min(sdf_dot2(ca), sdf_dot2(cb)));
 }
@@ -121,11 +121,11 @@ float sdf_2d_blobby_cross(float2 pos, float he)
   float x;
   if (h > 0.0f) {
     float r = sdf_safe_sqrt(h);
-    x = pow(q + r, 1.0f / 3.0f) - pow(abs(q - r), 1.0f / 3.0f) * sign(r - q);
+    x = sdf_cbrt(q + r) - sdf_cbrt(r - q);
   }
   else {
     float r = sdf_safe_sqrt(p);
-    x = 2.0f * r * cos(acos(safe_divide(q, (p * r))) / 3.0f);
+    x = 2.0f * r * cos(acos(clamp(safe_divide(q, p * r), -1.0f, 1.0f)) / 3.0f);
   }
   x = min(x, M_SQRT2 / 2.0f);
 
@@ -171,8 +171,10 @@ float sdf_2d_parabola(float2 pos, float k)
     float h = q * q + p * p * p;
     float r = sdf_safe_sqrt(abs(h));
 
-    float x = (h > 0.0f) ? pow(-q + r, 1.0f / 3.0f) - pow(abs(-q - r), 1.0f / 3.0f) * sdf_sgn(q + r) :
-                          2.0f * cos(atan2(r, -q) / 3.0f) * sdf_safe_sqrt(-p);
+    float x = (h > 0.0f) ?
+                  sdf_cbrt(-q + r) - sdf_cbrt(q + r) :
+                  2.0f * cos(((r != 0.0f || q != 0.0f) ? atan2(r, -q) : 0.0f) / 3.0f) *
+                      sdf_safe_sqrt(-p);
 
     d = length(pos - float2(x, k * x * x)) * sdf_sgn(pos.x - x);
   }
@@ -194,17 +196,18 @@ float sdf_2d_parabola_segment(float2 pos, float wi, float he)
   if (h > 0.0f)  // 1 root
   {
     float r = sdf_safe_sqrt(h);
-    x = pow(q + r, 1.0f / 3.0f) - pow(abs(q - r), 1.0f / 3.0f) * sign(r - q);
+    x = sdf_cbrt(q + r) - sdf_cbrt(r - q);
   }
   else  // 3 roots
   {
     float r = sdf_safe_sqrt(p);
-    x = 2.0f * r * cos(acos(q / (p * r)) / 3.0f);
+    x = 2.0f * r * cos(acos(clamp(safe_divide(q, p * r), -1.0f, 1.0f)) / 3.0f);
   }
 
   x = min(x, wi);
 
-  float d = length(pos - float2(x, he - x * x / ik)) * sign(ik * (pos.y - he) + pos.x * pos.x);
+  float d = length(pos - float2(x, he - safe_divide(x * x, ik))) *
+            sign(ik * (pos.y - he) + pos.x * pos.x);
 
   return d;
 }
@@ -228,13 +231,13 @@ float sdf_2d_bezier(float2 pos, float2 A, float2 C, float2 B)
   if (h >= 0.0f) {
     h = sdf_safe_sqrt(h);
     float2 x = (float2(h, -h) - q) / 2.0f;
-    float2 uv = sign(x) * pow(abs(x), float2(1.0f / 3.0f));
+    float2 uv = sdf_cbrt(x);
     float t = clamp(uv.x + uv.y - kx, 0.0f, 1.0f);
     res = sdf_dot2(d + (c + b * t) * t);
   }
   else {
     float z = sdf_safe_sqrt(-p);
-    float v = acos(q / (p * z * 2.0f)) / 3.0f;
+    float v = acos(clamp(safe_divide(q, p * z * 2.0f), -1.0f, 1.0f)) / 3.0f;
     float m = cos(v);
     float n = sin(v) * M_SQRT3;
     float3 t = clamp(float3(m + m, -n - m, n - m) * z - kx, 0.0f, 1.0f);
@@ -258,6 +261,9 @@ float sdf_2d_ellipse(float2 p, float2 ab)
     ab = ab.yx;
   }
   float l = ab.y * ab.y - ab.x * ab.x;
+  if (abs(l) < 1e-8f) {
+    return length(p) - abs(ab.x);
+  }
   float m = ab.x * p.x / l;
   float m2 = m * m;
   float n = ab.y * p.y / l;
@@ -269,21 +275,21 @@ float sdf_2d_ellipse(float2 p, float2 ab)
   float g = m + m * n2;
   float co;
   if (d < 0.0f) {
-    float h = acos(q / c3) / 3.0f;
+    float h = acos(clamp(safe_divide(q, c3), -1.0f, 1.0f)) / 3.0f;
     float s = cos(h);
     float t = sin(h) * M_SQRT3;
     float rx = sdf_safe_sqrt(-c * (s + t + 2.0f) + m2);
     float ry = sdf_safe_sqrt(-c * (s - t + 2.0f) + m2);
-    co = (ry + sign(l) * rx + abs(g) / (rx * ry) - m) / 2.0f;
+    co = (ry + sign(l) * rx + safe_divide(abs(g), rx * ry) - m) / 2.0f;
   }
   else {
     float h = 2.0f * m * n * sdf_safe_sqrt(d);
-    float s = sign(q + h) * pow(abs(q + h), 1.0f / 3.0f);
-    float u = sign(q - h) * pow(abs(q - h), 1.0f / 3.0f);
+    float s = sdf_cbrt(q + h);
+    float u = sdf_cbrt(q - h);
     float rx = -s - u - c * 4.0f + 2.0f * m2;
     float ry = (s - u) * M_SQRT3;
     float rm = sdf_safe_sqrt(rx * rx + ry * ry);
-    co = (ry / sdf_safe_sqrt(rm - rx) + 2.0f * g / rm - m) / 2.0f;
+    co = (safe_divide(ry, sdf_safe_sqrt(rm - rx)) + safe_divide(2.0f * g, rm) - m) / 2.0f;
   }
   float2 r = ab * float2(co, sdf_safe_sqrt(1.0f - co * co));
   return length(r - p) * sign(p.y - r.y);
@@ -316,10 +322,10 @@ float sdf_2d_quad(float2 p, float2 p0, float2 p1, float2 p2, float2 p3)
   float2 e3 = p0 - p3;
   float2 v3 = p - p3;
 
-  float2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0f, 1.0f);
-  float2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0f, 1.0f);
-  float2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0f, 1.0f);
-  float2 pq3 = v3 - e3 * clamp(dot(v3, e3) / dot(e3, e3), 0.0f, 1.0f);
+  float2 pq0 = v0 - e0 * clamp(safe_divide(dot(v0, e0), dot(e0, e0)), 0.0f, 1.0f);
+  float2 pq1 = v1 - e1 * clamp(safe_divide(dot(v1, e1), dot(e1, e1)), 0.0f, 1.0f);
+  float2 pq2 = v2 - e2 * clamp(safe_divide(dot(v2, e2), dot(e2, e2)), 0.0f, 1.0f);
+  float2 pq3 = v3 - e3 * clamp(safe_divide(dot(v3, e3), dot(e3, e3)), 0.0f, 1.0f);
 
   float2 ds = min(min(float2(dot(pq0, pq0), v0.x * e0.y - v0.y * e0.x),
                     float2(dot(pq1, pq1), v1.x * e1.y - v1.y * e1.x)),
@@ -458,7 +464,7 @@ float sdf_2d_star_x(float2 p, float r, float sides, float inset)
   float2 acs = float2(cos(an), sin(an));
   float2 ecs = float2(cos(en), sin(en));  // ecs=float2(0,1) for regular polygon,
 
-  float bn = sdf_safe_mod(atan2(p.x, p.y), 2.0f * an) - an;
+  float bn = sdf_safe_mod((dot(p, p) > 0.0f) ? atan2(p.x, p.y) : 0.0f, 2.0f * an) - an;
   p = length(p) * float2(cos(bn), abs(sin(bn)));
   p -= r * acs;
   p += ecs * clamp(-dot(p, ecs), 0.0f, safe_divide(r * acs.y, ecs.y));
@@ -484,7 +490,8 @@ float sdf_2d_star(float2 p, float r, float sides, float inset, float inradius)  
   // scale incircle to circumcircle
   float scale = 1.0f;
   if (inradius > 0.0f) {
-    float scalefac = 1.0f / cos(M_PI / sides);
+    float cos_n = cos(M_PI / sides);
+    float scalefac = (abs(cos_n) > 1e-6f) ? (1.0f / cos_n) : 1.0f;
     if (inradius < 1.0f) {
       scale = (scalefac - 1.0f) * inradius + 1.0f;
     }
@@ -493,7 +500,7 @@ float sdf_2d_star(float2 p, float r, float sides, float inset, float inradius)  
     }
   }
 
-  p /= scale;
+  p = safe_divide(p, scale);
 
   // these 4 lines can be precomputed for a given shape
   float an = safe_divide(M_PI, sides);
@@ -502,7 +509,8 @@ float sdf_2d_star(float2 p, float r, float sides, float inset, float inradius)  
   float2 ecs = float2(cos(en), sin(en));  // ecs=float2(0,1) and simplify, for regular polygon,
 
   // reduce to first sector
-  float bn = sdf_safe_mod(atan2(p.x, p.y) * sign(p.x), 2.0f * an) - an;
+  float sector_angle = (dot(p, p) > 0.0f) ? atan2(p.x, p.y) : 0.0f;
+  float bn = sdf_safe_mod(sector_angle * sign(p.x), 2.0f * an) - an;
   p = length(p) * float2(cos(bn), abs(sin(bn)));
 
   // line sdf

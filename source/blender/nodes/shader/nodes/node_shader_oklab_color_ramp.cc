@@ -35,7 +35,11 @@ static void sh_node_oklab_valtorgb_declare(NodeDeclarationBuilder &b)
 
 static void node_shader_init_oklab_valtorgb(bNodeTree * /*ntree*/, bNode *node)
 {
-  node->storage = BKE_colorband_add(true);
+  ColorBand *coba = BKE_colorband_add(true);
+  if (coba != nullptr) {
+    coba->ipotype = COLBAND_INTERP_EASE;
+  }
+  node->storage = coba;
 }
 
 static int gpu_shader_oklab_valtorgb(GPUMaterial *mat,
@@ -62,18 +66,50 @@ static int gpu_shader_oklab_valtorgb(GPUMaterial *mat,
 
   if (coba->tot == 2) {
     const float span = coba->data[1].pos - coba->data[0].pos;
-    if (span > 1e-6f) {
-      float mul_bias[2];
-      mul_bias[0] = 1.0f / span;
-      mul_bias[1] = -mul_bias[0] * coba->data[0].pos;
-      return GPU_stack_link(mat,
-                            node,
-                            "oklab_valtorgb_opti_ease",
-                            in,
-                            out,
-                            GPU_uniform(mul_bias),
-                            GPU_uniform(&coba->data[0].r),
-                            GPU_uniform(&coba->data[1].r));
+    float mul_bias[2];
+    switch (coba->ipotype) {
+      case COLBAND_INTERP_CONSTANT: {
+        const float edge = (coba->data[0].pos > coba->data[1].pos) ? coba->data[0].pos :
+                                                                     coba->data[1].pos;
+        return GPU_stack_link(mat,
+                              node,
+                              "oklab_valtorgb_opti_constant",
+                              in,
+                              out,
+                              GPU_uniform(&edge),
+                              GPU_uniform(&coba->data[0].r),
+                              GPU_uniform(&coba->data[1].r));
+      }
+      case COLBAND_INTERP_LINEAR:
+        if (span > 1e-6f) {
+          mul_bias[0] = 1.0f / span;
+          mul_bias[1] = -mul_bias[0] * coba->data[0].pos;
+          return GPU_stack_link(mat,
+                                node,
+                                "oklab_valtorgb_opti_linear",
+                                in,
+                                out,
+                                GPU_uniform(mul_bias),
+                                GPU_uniform(&coba->data[0].r),
+                                GPU_uniform(&coba->data[1].r));
+        }
+        break;
+      case COLBAND_INTERP_EASE:
+        if (span > 1e-6f) {
+          mul_bias[0] = 1.0f / span;
+          mul_bias[1] = -mul_bias[0] * coba->data[0].pos;
+          return GPU_stack_link(mat,
+                                node,
+                                "oklab_valtorgb_opti_ease",
+                                in,
+                                out,
+                                GPU_uniform(mul_bias),
+                                GPU_uniform(&coba->data[0].r),
+                                GPU_uniform(&coba->data[1].r));
+        }
+        break;
+      default:
+        break;
     }
   }
 
@@ -81,6 +117,11 @@ static int gpu_shader_oklab_valtorgb(GPUMaterial *mat,
   int size;
   BKE_colorband_evaluate_table_rgba_oklab(coba, &array, &size);
   GPUNodeLink *tex = GPU_color_band(mat, size, array, &layer);
+
+  if (coba->ipotype == COLBAND_INTERP_CONSTANT) {
+    return GPU_stack_link(
+        mat, node, "oklab_valtorgb_nearest", in, out, tex, GPU_constant(&layer));
+  }
 
   return GPU_stack_link(mat, node, "oklab_valtorgb", in, out, tex, GPU_constant(&layer));
 }
@@ -112,12 +153,9 @@ class OKLabColorBandFunction : public mf::MultiFunction {
         1, "Color");
     MutableSpan<float> alphas = params.uninitialized_single_output<float>(2, "Alpha");
 
-    ColorBand coba_ease = color_band_;
-    coba_ease.ipotype = COLBAND_INTERP_EASE;
-
     mask.foreach_index([&](const int64_t i) {
       ColorGeometry4f color;
-      BKE_colorband_evaluate_oklab(&coba_ease, values[i], color);
+      BKE_colorband_evaluate_oklab(&color_band_, values[i], color);
       colors[i] = color;
       alphas[i] = color.a;
     });
@@ -135,6 +173,17 @@ static void sh_node_oklab_valtorgb_build_multi_function(nodes::NodeMultiFunction
 {
   const bNode &bnode = builder.node();
   const ColorBand *color_band = static_cast<const ColorBand *>(bnode.storage);
+  if (color_band == nullptr) {
+    static const ColorBand empty_band = []() {
+      ColorBand cb = {};
+      cb.tot = 1;
+      cb.ipotype = COLBAND_INTERP_EASE;
+      return cb;
+    }();
+    builder.construct_and_set_matching_fn<OKLabColorBandFunction>(empty_band,
+                                                                  builder.shared_tree());
+    return;
+  }
   builder.construct_and_set_matching_fn<OKLabColorBandFunction>(*color_band,
                                                                 builder.shared_tree());
 }

@@ -67,10 +67,13 @@ static int node_shader_gpu_tex_hexagon(GPUMaterial *mat,
 {
   node_shader_gpu_default_tex_coord(mat, node, &in[0].link);
   node_shader_gpu_tex_mapping(mat, node, in, out);
-  const NodeTexHexagon &tex = node_storage(*node);
-  float coord_mode = float(tex.coord_mode);
-  float value_mode = float(tex.value_mode);
-  float direction = float(tex.direction);
+  const NodeTexHexagon *tex = static_cast<const NodeTexHexagon *>(node->storage);
+  if (tex == nullptr) {
+    return 0;
+  }
+  float coord_mode = float(tex->coord_mode);
+  float value_mode = float(tex->value_mode);
+  float direction = float(tex->direction);
   int ret = GPU_stack_link(mat,
                            node,
                            "node_tex_hexagon",
@@ -79,7 +82,7 @@ static int node_shader_gpu_tex_hexagon(GPUMaterial *mat,
                            GPU_constant(&coord_mode),
                            GPU_constant(&value_mode),
                            GPU_constant(&direction));
-  if (ret && tex.use_clamp) {
+  if (ret && tex->use_clamp) {
     const float min_val = 0.0f;
     const float max_val = 1.0f;
     GPU_link(mat,
@@ -97,11 +100,14 @@ static void node_update(bNodeTree *ntree, bNode *node)
   bNodeSocket *sock_radius = bke::node_find_socket(*node, SOCK_IN, "Radius"_ustr);
   bNodeSocket *sock_roundness = bke::node_find_socket(*node, SOCK_IN, "Roundness"_ustr);
 
-  const NodeTexHexagon &tex = node_storage(*node);
+  const NodeTexHexagon *tex = static_cast<const NodeTexHexagon *>(node->storage);
+  if (tex == nullptr) {
+    return;
+  }
   bke::node_set_socket_availability(
-      *ntree, *sock_radius, !ELEM(tex.value_mode, SHD_HEXAGON_VALUE_DOT));
+      *ntree, *sock_radius, !ELEM(tex->value_mode, SHD_HEXAGON_VALUE_DOT));
   bke::node_set_socket_availability(
-      *ntree, *sock_roundness, ELEM(tex.value_mode, SHD_HEXAGON_VALUE_SDF));
+      *ntree, *sock_roundness, ELEM(tex->value_mode, SHD_HEXAGON_VALUE_SDF));
 }
 
 class HexagonFunction : public mf::MultiFunction {
@@ -340,9 +346,13 @@ class HexagonFunction : public mf::MultiFunction {
 static void build_multi_function(NodeMultiFunctionBuilder &builder)
 {
   const bNode &node = builder.node();
-  const NodeTexHexagon &tex = node_storage(node);
+  const NodeTexHexagon *tex = static_cast<const NodeTexHexagon *>(node.storage);
+  if (tex == nullptr) {
+    builder.construct_and_set_matching_fn<HexagonFunction>(0, 0, 0, 0);
+    return;
+  }
   builder.construct_and_set_matching_fn<HexagonFunction>(
-      tex.coord_mode, tex.direction, tex.use_clamp, tex.value_mode);
+      tex->coord_mode, tex->direction, tex->use_clamp, tex->value_mode);
 }
 
 }  // namespace nodes::node_shader_tex_hexagon_cc

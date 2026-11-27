@@ -75,8 +75,6 @@ float ambient_occlusion_eval(float3 normal,
 #if defined(MAT_GEOM_WORLD) || !defined(GPU_FRAGMENT_SHADER)
   return 1.0f;
 #else
-  return 1.0f;
-#else
   float3 vP = drw_point_world_to_view(g_data.P);
   int steps = clamp(int(sample_count), 2, 16);
   float4 horizons = goo_gtao_horizon_search(vP,
@@ -154,7 +152,7 @@ float3 F_brdf_multi_scatter(float3 f0, float3 f90, eevee::lut::GGXBrdfData lut)
   float Ess = lut.scale + lut.bias;
   float Ems = 1.0f - Ess;
   float3 Favg = f0 + (f90 - f0) / 21.0f;
-  return FssEss / (1.0f - Ems * Favg);
+  return FssEss / max(float3(1.0f) - Ems * Favg, float3(1e-4f));
 }
 
 float3 F_brdf_multi_scatter(float3 f0, float3 f90, eevee::lut::GGXBsdfData lut)
@@ -163,7 +161,7 @@ float3 F_brdf_multi_scatter(float3 f0, float3 f90, eevee::lut::GGXBsdfData lut)
   float Ess = lut.scale + lut.bias;
   float Ems = 1.0f - Ess;
   float3 Favg = f0 + (f90 - f0) / 21.0f;
-  return FssEss / (1.0f - Ems * Favg);
+  return FssEss / max(float3(1.0f) - Ems * Favg, float3(1e-4f));
 }
 
 void brdf_f82_tint_lut(float3 F0,
@@ -235,7 +233,7 @@ void bsdf_lut(float3 F0,
     const float Ems = 1.0f - Ess;
     const float3 Favg = all(equal(transmission_tint, float3(0.0f))) ? F0 + (F90 - F0) / 21.0f :
                                                                       transmission_tint;
-    float3 scale = 1.0f / (1.0f - Ems * Favg);
+    float3 scale = 1.0f / max(float3(1.0f) - Ems * Favg, float3(1e-4f));
     reflectance *= scale;
     transmittance *= scale;
   }
@@ -371,6 +369,12 @@ float3 g_goo_sss_radius;
 float3 g_goo_sss_direct_radiance;
 float g_goo_sss_weight;
 
+void goo_pass_accum_reset()
+{
+  g_goo_shadow_sum = 0.0f;
+  g_goo_shadow_weight = 0.0f;
+}
+
 void closure_weights_reset(float /*closure_rand*/)
 {
   g_goo_radiance = float3(0.0f);
@@ -392,12 +396,7 @@ void closure_weights_reset(float /*closure_rand*/)
   g_goo_sss_radius = float3(0.0f);
   g_goo_sss_direct_radiance = float3(0.0f);
   g_goo_sss_weight = 0.0f;
-}
-
-void goo_pass_accum_reset()
-{
-  g_goo_shadow_sum = 0.0f;
-  g_goo_shadow_weight = 0.0f;
+  goo_pass_accum_reset();
 }
 
 void output_aov(int2 texel, float4 color, float value, uint hash, float holdout, uint ob_flag)
@@ -729,7 +728,8 @@ float goo_gtao_eval_vis_bent(
   if ((flags & GOO_GTAO_FLAG_BOUNCE) != 0) {
     vis = goo_gtao_multibounce(vis, albedo);
   }
-  return pow(clamp(vis, 0.0f, 1.0f), max(goo_light_buf.gtao_params.y, 0.0f));
+  float vis_clamped = clamp(vis, 0.0f, 1.0f);
+  return (vis_clamped > 0.0f) ? pow(vis_clamped, max(goo_light_buf.gtao_params.y, 1e-4f)) : 0.0f;
 #endif
 }
 
@@ -803,6 +803,7 @@ float goo_eval_shadow_pass(float3 P, float3 N)
 
 float3 goo_diffuse_light(float3 N, float3 P, float3 albedo)
 {
+  N = safe_normalize(N);
   float3 bent_n = N;
   float ao = goo_gtao_eval_vis_bent(N, albedo, true, bent_n);
 #ifdef GOO_INDIRECT_READ
@@ -842,6 +843,7 @@ float3 goo_specular_light_ex(float3 N,
                              float &out_planar_conf,
                              float &out_ao)
 {
+  N = safe_normalize(N);
   float3 V = drw_world_incident_vector(P);
   float shininess = mix(512.0f, 2.0f, clamp(roughness, 0.0f, 1.0f));
   float3 bent_n = N;
@@ -869,8 +871,10 @@ float3 goo_specular_light_ex(float3 N,
       g_goo_shadow_sum += vis * light_fac;
       g_goo_shadow_weight += light_fac;
       float att = att_unshadowed * vis;
-      float3 H = normalize(L + V);
-      float spec = pow(max(0.0f, dot(N, H)), shininess) * (shininess + 8.0f) / 25.132741f;
+      float3 H = safe_normalize(L + V);
+      float ndoth = max(0.0f, dot(N, H));
+      float spec = (ndoth > 0.0f) ? (pow(ndoth, shininess) * (shininess + 8.0f) / 25.132741f) :
+                                    0.0f;
       float3 radiance = ld.color_energy.rgb * ld.extra.x;
       light += radiance * att * spec * ndotl;
     }
@@ -933,8 +937,7 @@ void goo_calc_shader_info(float3 position,
       float light_fac = max(ld.color_energy.r, max(ld.color_energy.g, ld.color_energy.b)) *
                         ld.spot_shadow.w * att_unshadowed;
       shadow_accum += (1.0f - vis) * light_fac;
-      float self_map_vis = goo_light_shadow(ld, position, n_n, 2);
-      float self_vis = min(self_map_vis, smoothstep(-0.05f, 0.05f, ndotl));
+      float self_vis = goo_light_shadow(ld, position, n_n, 2);
       self_shadow_accum += (1.0f - self_vis) * light_fac;
       light_accum += light_fac;
     }
@@ -942,7 +945,7 @@ void goo_calc_shader_info(float3 position,
     float3 radiance = ld.color_energy.rgb * ld.spot_shadow.w * att_unshadowed *
                       max(0.0f, ndotl) * (1.0f / 3.14159265f);
     half_light += float4(radiance, 0.0f);
-    half_lambert += (0.5f * ndotl + 0.5f) * att_unshadowed;
+    half_lambert += 0.5f * ndotl + 0.5f;
   }
 
   shadows = (light_accum > 1e-5f) ? (1.0f - shadow_accum / light_accum) : 1.0f;
@@ -1004,14 +1007,16 @@ void goo_screenspace_curvature(float iiterations,
 {
 #ifdef GPU_FRAGMENT_SHADER
   float2 uvs = clamp(drw_point_world_to_screen(g_data.P).xy, float2(0.0f), float2(1.0f));
-  float2 texel_size = float2(1.0f / 1920.0f, 1.0f / 1080.0f);
+  float2 texel_size = 1.0f / float2(max(textureSize(goo_depth_tx, 0), int2(1)));
   float mid_depth = drw_depth_screen_to_view(textureLod(goo_depth_tx, uvs, 0.0f).r);
 
   float clamp_range = 0.001f;
   int n_samples = clamp(int(iiterations), 1, 64);
   float i_samples = 64.0f / float(n_samples);
   float safe_scale = max(abs(sample_scale), 1e-4f);
-  float alpha_hash = fract(sin(dot(gl_FragCoord.xy, float2(12.9898f, 78.233f))) * 43758.5453f);
+  float alpha_hash = fract(sin(dot(gl_FragCoord.xy, float2(12.9898f, 78.233f)) +
+                               goo_light_buf.sample_params.y * 17.3f) *
+                           43758.5453f);
 
   float accum = 0.0f;
   float rim_accum = 0.0f;
@@ -1054,6 +1059,9 @@ void goo_screenspace_curvature(float iiterations,
 
 Closure closure_eval(ClosureDiffuse diffuse)
 {
+  if (diffuse.weight <= 1e-6f || all(lessThanEqual(abs(diffuse.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 light = goo_diffuse_light(diffuse.N, g_data.P, diffuse.color);
   g_goo_radiance += diffuse.color * diffuse.weight * light;
   g_goo_diff_color += diffuse.color * diffuse.weight;
@@ -1168,6 +1176,9 @@ float3 goo_eval_sss_translucency(float3 P, float3 N, float3 sss_radius)
 
 Closure closure_eval(ClosureSubsurface sss)
 {
+  if (sss.weight <= 1e-6f || all(lessThanEqual(abs(sss.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 light = goo_diffuse_light(sss.N, g_data.P, sss.color);
   if ((goo_material_flags & GOO_MAT_FLAG_SSS_TRANSLUCENCY) != 0) {
     light += goo_eval_sss_translucency(g_data.P, sss.N, sss.sss_radius);
@@ -1190,6 +1201,9 @@ Closure closure_eval(ClosureSubsurface sss)
 
 Closure closure_eval(ClosureTranslucent translucent)
 {
+  if (translucent.weight <= 1e-6f || all(lessThanEqual(abs(translucent.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 light = goo_diffuse_light(-translucent.N, g_data.P, translucent.color);
   g_goo_radiance += translucent.color * translucent.weight * light;
   g_goo_diff_color += translucent.color * translucent.weight;
@@ -1199,6 +1213,9 @@ Closure closure_eval(ClosureTranslucent translucent)
 
 Closure closure_eval(ClosureReflection reflection)
 {
+  if (reflection.weight <= 1e-6f || all(lessThanEqual(abs(reflection.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 indirect_spec = float3(0.0f);
   float planar_conf = 0.0f;
   float ao = 1.0f;
@@ -1275,7 +1292,10 @@ float3 goo_eval_refraction(float3 N, float roughness, float ior, bool is_thin)
   float v_near = drw_depth_screen_to_view(0.0f);
   float max_t = 30.0f;
   if (vT.z > 1e-4f) {
-    max_t = min(max_t, max((v_near - vP_start.z) * 0.9f / vT.z, 0.05f));
+    max_t = min(max_t, max((v_near - vP_start.z) * 0.9f / vT.z, 0.0f));
+  }
+  if (max_t <= 0.05f) {
+    return fallback_rad;
   }
   float3 ss_end = drw_point_view_to_screen(vP_start + vT * max_t);
   if (any(lessThan(ss_start.xy, float2(0.0f))) || any(greaterThan(ss_start.xy, float2(1.0f)))) {
@@ -1384,6 +1404,9 @@ float3 goo_eval_refraction(float3 N, float roughness, float ior, bool is_thin)
 
 Closure closure_eval(ClosureRefraction refraction)
 {
+  if (refraction.weight <= 1e-6f || all(lessThanEqual(abs(refraction.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 light = goo_eval_refraction(refraction.N, refraction.roughness, refraction.ior, false);
   g_goo_radiance += refraction.color * refraction.weight * light;
   return Closure(0);
@@ -1391,6 +1414,9 @@ Closure closure_eval(ClosureRefraction refraction)
 
 Closure closure_eval(ClosureThinRefraction refraction)
 {
+  if (refraction.weight <= 1e-6f || all(lessThanEqual(abs(refraction.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 light = goo_eval_refraction(refraction.N, refraction.roughness, 1.0f, true);
   g_goo_radiance += refraction.color * refraction.weight * light;
   return Closure(0);
@@ -1398,6 +1424,9 @@ Closure closure_eval(ClosureThinRefraction refraction)
 
 Closure closure_eval(ClosureEmission emission)
 {
+  if (emission.weight <= 1e-6f || all(lessThanEqual(abs(emission.emission), float3(1e-6f)))) {
+    return Closure(0);
+  }
   g_goo_radiance += emission.emission * emission.weight;
   g_goo_emission += emission.emission * emission.weight;
   return Closure(0);
@@ -1422,6 +1451,9 @@ Closure closure_eval(ClosureVolumeAbsorption /*volume_absorption*/)
 
 Closure closure_eval(ClosureHair hair)
 {
+  if (hair.weight <= 1e-6f || all(lessThanEqual(abs(hair.color), float3(1e-6f)))) {
+    return Closure(0);
+  }
   float3 V = drw_world_incident_vector(g_data.P);
   float3 T = safe_normalize(hair.T);
   float3 B = cross(V, T);

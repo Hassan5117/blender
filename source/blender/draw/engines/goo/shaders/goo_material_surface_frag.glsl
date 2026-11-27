@@ -21,9 +21,12 @@ void main()
   g_data.N = safe_normalize(interp.N);
   g_data.Ng = safe_normalize(cross(gpu_dfdx(interp.P), gpu_dfdy(interp.P)));
   g_data.is_strand = false;
+  g_data.curve_T = float3(0.0f);
+  g_data.curve_B = float3(0.0f);
+  g_data.curve_N = float3(0.0f);
   g_data.hair_diameter = 0.0f;
   g_data.hair_strand_id = 0;
-  g_data.ray_type = uchar(0); /* RAY_TYPE_CAMERA */
+  g_data.ray_type = uchar(RAY_TYPE_CAMERA);
   g_data.ray_depth = 0.0f;
   g_data.ray_length = distance(g_data.P, drw_view_position());
   g_data.barycentric_coords = float2(0.0f);

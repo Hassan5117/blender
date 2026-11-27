@@ -130,6 +130,17 @@ bool object_eevee_shader_nodes_poll(const bContext *C)
          STREQ(engine_type->idname, "GOO_ENGINE");
 }
 
+bool goo_shader_nodes_poll(const bContext *C)
+{
+  const RenderEngineType *engine_type = CTX_data_engine_type(C);
+  return engine_type != nullptr && STREQ(engine_type->idname, "GOO_ENGINE");
+}
+
+bool object_goo_shader_nodes_poll(const bContext *C)
+{
+  return object_shader_nodes_poll(C) && goo_shader_nodes_poll(C);
+}
+
 /* ****** */
 
 static void nodestack_get_vec(float *in, short type_in, bNodeStack *ns)

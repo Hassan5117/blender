@@ -51,9 +51,15 @@ def rgba_mix_sockets(mix_node):
     return factor, in_a, in_b, out
 
 
+def ensure_world_nodes(wo):
+    if getattr(wo, "node_tree", None) is None and hasattr(wo, "use_nodes"):
+        wo.use_nodes = True
+    return wo.node_tree
+
+
 def new_material(name):
     mat = bpy.data.materials.new(name)
-    if hasattr(mat, "use_nodes"):
+    if getattr(mat, "node_tree", None) is None and hasattr(mat, "use_nodes"):
         mat.use_nodes = True
     nt = mat.node_tree
     for n in list(nt.nodes):
@@ -527,7 +533,7 @@ def build_compat_source_blend(src_blend):
     scene.eevee.motion_blur_steps = 2
 
     wo = bpy.data.worlds.new("Goo44World")
-    wo.use_nodes = True
+    ensure_world_nodes(wo)
     bg = wo.node_tree.nodes["Background"]
     bg.inputs["Color"].default_value = (0.04, 0.06, 0.12, 1.0)
     bg.inputs["Strength"].default_value = 1.0
@@ -714,7 +720,7 @@ def build_goo35_source_blend(goo35_src_blend):
     scene.eevee.taa_render_samples = 2 if SOFTWARE_GPU else 4
     scene.eevee.use_bloom = True
     wo = bpy.data.worlds.new("Goo35World")
-    wo.use_nodes = True
+    ensure_world_nodes(wo)
     wo.node_tree.nodes["Background"].inputs["Color"].default_value = (0.02, 0.03, 0.06, 1.0)
     scene.world = wo
     add_camera(scene, "Compat35Cam", (0.0, -4.5, 0.8), (0.0, 0.0, 0.8), lens=35.0)
@@ -848,8 +854,8 @@ def test_1_goo44_and_stock4x_compat():
         png_path = OUT_DIR / "goo_ci_goo44_compat.png"
         goo_sc.render.image_settings.file_format = "PNG"
         goo_sc.render.image_settings.color_depth = "8"
-        goo_sc.render.filepath = str(png_path)
-        bpy.ops.render.render(write_still=True)
+        bpy.data.images["Render Result"].save_render(str(png_path), scene=goo_sc)
+        assert png_path.exists() and png_path.stat().st_size > 0, f"Failed to save {png_path}"
         print(f"PASS: Goo 4.4 compat rendered cleanly -> {png_path}")
 
     bpy.ops.wm.open_mainfile(filepath=str(goo35_blend))
@@ -925,8 +931,7 @@ def test_2_master_showcase():
     sc.eevee.motion_blur_max = 64
 
     wo = bpy.data.worlds.new("MasterWorld")
-    wo.use_nodes = True
-    wnt = wo.node_tree
+    wnt = ensure_world_nodes(wo)
     wnt.nodes.clear()
     wout = wnt.nodes.new("ShaderNodeOutputWorld")
     tc = wnt.nodes.new("ShaderNodeTexCoord")
@@ -1022,8 +1027,19 @@ def test_2_master_showcase():
     rim_em_mix = nnt.nodes.new("ShaderNodeEmission")
     rim_em_mix.inputs["Strength"].default_value = 1.6
 
+    curv_mul = nnt.nodes.new("ShaderNodeMath")
+    curv_mul.operation = "MULTIPLY"
+    curv_mul.inputs[1].default_value = 0.25
+    curv_mix = nnt.nodes.new("ShaderNodeMix")
+    curv_mix.data_type = "RGBA"
+    cfac, ca, cb, cres = rgba_mix_sockets(curv_mix)
+    cb.default_value = (1.0, 0.94, 0.86, 1.0)
+
     nnt.links.new(sh.outputs["Half-lambert factor"], ramp.inputs["Fac"])
-    nnt.links.new(ramp.outputs["Color"], ra)
+    nnt.links.new(curv.outputs["Scene Rim"], curv_mul.inputs[0])
+    nnt.links.new(curv_mul.outputs["Value"], cfac)
+    nnt.links.new(ramp.outputs["Color"], ca)
+    nnt.links.new(cres, ra)
     nnt.links.new(li.outputs["Light Color"], rb)
     nnt.links.new(sh_rim.outputs["Diffuse Shading"], rim_bw.inputs["Color"])
     nnt.links.new(rim_bw.outputs["Val"], rim_step.inputs["Value"])
@@ -1142,8 +1158,8 @@ def test_2_master_showcase():
     png_path = OUT_DIR / "goo_ci_master_showcase.png"
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_depth = "8"
-    sc.render.filepath = str(png_path)
-    bpy.ops.render.render(write_still=True)
+    bpy.data.images["Render Result"].save_render(str(png_path), scene=sc)
+    assert png_path.exists() and png_path.stat().st_size > 0, f"Failed to save {png_path}"
     print(f"PASS: Master Showcase rendered in {dt:.2f}s (max={arr.max():.2f}, mean={arr.mean():.3f}) -> {png_path}")
 
 
@@ -1182,11 +1198,316 @@ def test_3_stock_eevee_sanity():
     print(f"PASS: Stock BLENDER_EEVEE sanity rendered (max={arr.max():.2f}, mean={arr.mean():.3f})")
 
 
+# ---------------------------------------------------------------------------
+# Test 4: P0 / P1 Regression & Behavioral Coverage
+# ---------------------------------------------------------------------------
+
+def test_4_p0_p1_regressions():
+    print("\n=== TEST 4: P0 / P1 Regression & Behavioral Coverage ===")
+
+    expected_panels = [
+        "DATA_PT_camera_dof",
+        "OBJECT_PT_visibility",
+        "DATA_PT_EEVEE_light",
+        "DATA_PT_EEVEE_light_shadow",
+        "DATA_PT_goo_light_contact_shadow",
+        "DATA_PT_EEVEE_light_influence",
+        "DATA_PT_lightprobe_eevee",
+        "DATA_PT_lightprobe_goo_volume",
+        "VIEWLAYER_PT_eevee_layer_passes_data",
+        "VIEWLAYER_PT_eevee_layer_passes_light",
+        "VIEWLAYER_PT_layer_passes_aov",
+        "VIEWLAYER_PT_layer_passes_cryptomatte",
+        "RENDER_PT_goo_bloom",
+        "RENDER_PT_goo_shadows",
+        "RENDER_PT_goo_ambient_occlusion",
+        "RENDER_PT_goo_screen_space_reflections",
+        "RENDER_PT_goo_indirect_lighting",
+        "RENDER_PT_goo_subsurface_scattering",
+        "RENDER_PT_goo_volumetric_lighting",
+        "RENDER_PT_eevee_motion_blur",
+        "RENDER_PT_eevee_film",
+        "RENDER_PT_eevee_hair",
+        "RENDER_PT_eevee_sampling_render",
+    ]
+    for pname in expected_panels:
+        cls = getattr(bpy.types, pname, None)
+        assert cls is not None, f"Missing UI panel {pname}"
+        assert "GOO_ENGINE" in cls.COMPAT_ENGINES, (
+            f"Panel {pname} missing GOO_ENGINE in COMPAT_ENGINES: {cls.COMPAT_ENGINES}"
+        )
+
+    from types import SimpleNamespace
+    lg_mat, lg_nt, _ = new_material("PollMat")
+    lg_sh = lg_nt.nodes.new("ShaderNodeShaderInfo")
+    lg_ld = bpy.data.lights.new("PollLight", type="POINT")
+    for pname, extra in [
+        ("OBJ_PT_MLightGroupPanel", {"material": lg_mat}),
+        ("OBJ_PT_LLightGroupPanel", {"light": lg_ld}),
+        ("NOD_PT_LightGroupPanel", {"active_node": lg_sh}),
+    ]:
+        cls = getattr(bpy.types, pname, None)
+        assert cls is not None, f"Missing UI panel {pname}"
+        assert cls.poll(SimpleNamespace(engine="GOO_ENGINE", **extra)), f"{pname}.poll failed for GOO_ENGINE"
+        assert not cls.poll(SimpleNamespace(engine="BLENDER_EEVEE", **extra)), f"{pname}.poll leaked to BLENDER_EEVEE"
+    bpy.data.materials.remove(lg_mat)
+    bpy.data.lights.remove(lg_ld)
+
+    goo_node_types = [
+        "ShaderNodeShaderInfo",
+        "ShaderNodeCurvature",
+        "ShaderNodeScreenspaceInfo",
+        "ShaderNodeLightInfo",
+        "ShaderNodeSetDepth",
+    ]
+    for ntype_name in goo_node_types:
+        ncls = getattr(bpy.types, ntype_name, None)
+        assert ncls is not None, f"Missing Goo node type {ntype_name}"
+        assert ncls.is_registered_node_type(), f"Unregistered Goo node type {ntype_name}"
+    print(f"PASS: Verified {len(expected_panels)} UI panels & {len(goo_node_types)} Goo nodes")
+
+    if SKIP_GPU_RENDER:
+        print("PASS: P0/P1 regression setup verified (GPU render skipped)")
+        return
+
+    # 1) Light Groups A vs B isolation + NaN-pattern high bits (0x7FC00000) in ShaderNodeShaderInfo
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 160
+    sc.render.resolution_y = 120
+    sc.eevee.taa_render_samples = 2
+    cam = add_camera(sc, "RegCam", (0.0, -5.5, 0.0), (0.0, 0.0, 0.0), lens=35.0)
+
+    sun_r = add_sun(sc, "SunRed", (0.0, 1.0, 0.0), energy=3.0, color=(1.0, 0.0, 0.0))
+    # Populate sorted groups LG_A00..LG_A29 so bits 22..30 (0x7FC00000, IEEE NaN pattern) sit in word[0].
+    dummy_ld = bpy.data.lights.new("LG_Pad", type="POINT")
+    dummy_ld.energy = 0.0
+    for bi in range(30):
+        dummy_ld.light_groups.groups.add().name = f"LG_A{bi:02d}"
+    sun_r.data.light_groups.groups.add().name = "LG_A29"
+    sun_r.data.light_groups.use_default = False
+
+    sun_g = add_sun(sc, "SunGreen", (0.0, 1.0, 0.0), energy=3.0, color=(0.0, 1.0, 0.0))
+    sun_g.data.light_groups.groups.add().name = "LG_BGreen"
+    sun_g.data.light_groups.use_default = False
+
+    # Card A: selects LG_A21..LG_A29 -> bitmask (0x7FC00000, 0, 0, 0) via sync_light_groups()
+    mat_a, nta, outa = new_material("MatLG_A")
+    sha = nta.nodes.new("ShaderNodeShaderInfo")
+    sha.use_own_light_groups = True
+    for bi in range(21, 30):
+        sha.light_groups.groups.add().name = f"LG_A{bi:02d}"
+    sha.light_groups.use_default = False
+    ema = nta.nodes.new("ShaderNodeEmission")
+    ema.inputs["Strength"].default_value = 1.5
+    nta.links.new(sha.outputs["Diffuse Shading"], ema.inputs["Color"])
+    nta.links.new(ema.outputs["Emission"], outa.inputs["Surface"])
+    add_card(sc, "CardLG_A", (-1.1, 0.0, 0.0), 1.4, 1.4, mat_a, cam_loc=(0.0, -5.5, 0.0))
+
+    # Card B: selects LG_BGreen -> bit 31 of word[0]
+    mat_b, ntb, outb = new_material("MatLG_B")
+    shb = ntb.nodes.new("ShaderNodeShaderInfo")
+    shb.use_own_light_groups = True
+    shb.light_groups.groups.add().name = "LG_BGreen"
+    shb.light_groups.use_default = False
+    emb = ntb.nodes.new("ShaderNodeEmission")
+    emb.inputs["Strength"].default_value = 1.5
+    ntb.links.new(shb.outputs["Diffuse Shading"], emb.inputs["Color"])
+    ntb.links.new(emb.outputs["Emission"], outb.inputs["Surface"])
+    add_card(sc, "CardLG_B", (1.1, 0.0, 0.0), 1.4, 1.4, mat_b, cam_loc=(0.0, -5.5, 0.0))
+
+    from goo_engine_light_groups import sync_light_groups
+    sync_light_groups()
+    assert sha.light_group_bits[0] == 0x7FC00000, (
+        f"Expected IEEE NaN bit pattern 0x7FC00000, got {hex(sha.light_group_bits[0] & 0xFFFFFFFF)}"
+    )
+
+    exr_lg = TMP_DIR / "reg_lg.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.image_settings.color_depth = "32"
+    sc.render.filepath = str(exr_lg)
+    bpy.ops.render.render(write_still=True)
+    bpy.data.lights.remove(dummy_ld)
+    arr_lg = load_image_rgba(exr_lg)[..., :3]
+    assert np.all(np.isfinite(arr_lg)), "Non-finite pixels in Light Group regression render"
+    ca = sample_ndc(arr_lg, *proj_point(sc, cam, (-1.1, 0.0, 0.0)), radius=4)
+    cb = sample_ndc(arr_lg, *proj_point(sc, cam, (1.1, 0.0, 0.0)), radius=4)
+    print(f"LG A={ca.round(3)}, LG B={cb.round(3)}")
+    assert ca[0] > 0.4 and ca[1] < 0.05, f"Card A (LG_Red + 0x7FC00000) did not isolate red: {ca}"
+    assert cb[1] > 0.4 and cb[0] < 0.05, f"Card B (LG_Green) did not isolate green: {cb}"
+
+    # 2) Curvature + OKLab ColorRamp (2-stop CONSTANT/LINEAR/EASE + 3-stop CONSTANT) + SetDepth link
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 192
+    sc.render.resolution_y = 144
+    sc.eevee.taa_render_samples = 2
+    cam = add_camera(sc, "RegCam2", (0.0, -6.5, 0.0), (0.0, 0.0, 0.0), lens=35.0)
+
+    # Sphere vs Flat plane for Curvature A vs B
+    cmat, cnt, cout = new_material("CurvMat")
+    curv_n = cnt.nodes.new("ShaderNodeCurvature")
+    curv_n.inputs["Samples"].default_value = 8.0
+    cmul = cnt.nodes.new("ShaderNodeMath")
+    cmul.operation = "MULTIPLY"
+    cmul.inputs[1].default_value = 10.0
+    cem = cnt.nodes.new("ShaderNodeEmission")
+    cnt.links.new(curv_n.outputs["Scene Curvature"], cmul.inputs[0])
+    cnt.links.new(cmul.outputs["Value"], cem.inputs["Color"])
+    cnt.links.new(cem.outputs["Emission"], cout.inputs["Surface"])
+
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.65, location=(-1.4, 0.0, 0.6))
+    csph = bpy.context.active_object
+    bpy.ops.object.shade_smooth()
+    csph.data.materials.append(cmat)
+    add_card(sc, "CurvFlat", (-0.1, 0.0, 0.6), 1.1, 1.1, cmat, cam_loc=(0.0, -6.5, 0.0))
+
+    # SetDepth with linked View Depth input
+    sd_mat, sdnt, sdout = new_material("SetDepthLinked")
+    sd_n = sdnt.nodes.new("ShaderNodeSetDepth")
+    sd_val = sdnt.nodes.new("ShaderNodeValue")
+    sd_val.outputs[0].default_value = 6.2
+    sd_em = sdnt.nodes.new("ShaderNodeEmission")
+    sd_em.inputs["Color"].default_value = (0.75, 0.15, 0.85, 1.0)
+    sdnt.links.new(sd_val.outputs[0], sd_n.inputs["View Depth"])
+    sdnt.links.new(sd_em.outputs["Emission"], sd_n.inputs["Shader"])
+    sdnt.links.new(sd_n.outputs["Shader"], sdout.inputs["Surface"])
+    add_card(sc, "SetDepthCard", (1.3, 0.0, 0.6), 1.0, 1.0, sd_mat, cam_loc=(0.0, -6.5, 0.0))
+
+    def make_oklab_card(name, x_pos, interp, stops, fac_val):
+        m, nt, o = new_material(name)
+        r = nt.nodes.new("ShaderNodeOKLabColorRamp")
+        r.color_ramp.interpolation = interp
+        r.color_ramp.elements[0].position = stops[0][0]
+        r.color_ramp.elements[0].color = stops[0][1]
+        r.color_ramp.elements[1].position = stops[1][0]
+        r.color_ramp.elements[1].color = stops[1][1]
+        for pos, col in stops[2:]:
+            el = r.color_ramp.elements.new(pos)
+            el.color = col
+        r.inputs["Fac"].default_value = fac_val
+        em = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(r.outputs["Color"], em.inputs["Color"])
+        nt.links.new(em.outputs["Emission"], o.inputs["Surface"])
+        add_card(sc, name, (x_pos, 0.0, -0.7), 0.9, 0.8, m, cam_loc=(0.0, -6.5, 0.0))
+
+    make_oklab_card(
+        "OK_Const2", -1.65, "CONSTANT",
+        [(0.0, (1.0, 0.0, 0.0, 1.0)), (0.5, (0.0, 0.0, 1.0, 1.0))], 0.5
+    )
+    make_oklab_card(
+        "OK_Lin2", -0.55, "LINEAR",
+        [(0.0, (0.0, 0.0, 0.0, 1.0)), (1.0, (1.0, 0.0, 0.0, 1.0))], 0.75
+    )
+    make_oklab_card(
+        "OK_Ease2", 0.55, "EASE",
+        [(0.0, (0.0, 0.0, 0.0, 1.0)), (1.0, (1.0, 0.0, 0.0, 1.0))], 0.75
+    )
+    make_oklab_card(
+        "OK_Const3", 1.65, "CONSTANT",
+        [(0.0, (0.0, 0.0, 1.0, 1.0)), (0.4, (0.0, 1.0, 0.0, 1.0)), (0.8, (1.0, 0.0, 0.0, 1.0))], 0.5
+    )
+
+    exr_r2 = TMP_DIR / "reg_nodes.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.image_settings.color_depth = "32"
+    sc.render.filepath = str(exr_r2)
+    bpy.ops.render.render(write_still=True)
+    arr_r2 = load_image_rgba(exr_r2)[..., :3]
+    assert np.all(np.isfinite(arr_r2)), "Non-finite pixels in Curvature/OKLab/SetDepth render"
+
+    c_sph = sample_ndc(arr_r2, *proj_point(sc, cam, (-1.4, 0.0, 0.6)), radius=3)
+    c_flt = sample_ndc(arr_r2, *proj_point(sc, cam, (-0.1, 0.0, 0.6)), radius=3)
+    c_sd = sample_ndc(arr_r2, *proj_point(sc, cam, (1.3, 0.0, 0.6)), radius=3)
+    c_c2 = sample_ndc(arr_r2, *proj_point(sc, cam, (-1.65, 0.0, -0.7)), radius=3)
+    c_l2 = sample_ndc(arr_r2, *proj_point(sc, cam, (-0.55, 0.0, -0.7)), radius=3)
+    c_e2 = sample_ndc(arr_r2, *proj_point(sc, cam, (0.55, 0.0, -0.7)), radius=3)
+    c_c3 = sample_ndc(arr_r2, *proj_point(sc, cam, (1.65, 0.0, -0.7)), radius=3)
+    print(f"Curv sph={c_sph.mean():.3f} flat={c_flt.mean():.3f}, OK c2={c_c2.round(3)} lin={c_l2[0]:.3f} ease={c_e2[0]:.3f} c3={c_c3.round(3)}")
+    assert abs(float(c_sph.mean()) - float(c_flt.mean())) > 0.05, (
+        f"Curvature did not distinguish sphere ({c_sph.mean():.3f}) from flat card ({c_flt.mean():.3f})"
+    )
+    assert c_sd[0] > 0.6 and c_sd[2] > 0.7, f"Linked SetDepth card unexpected: {c_sd}"
+    assert c_c2[2] > 0.8 and c_c2[0] < 0.05, f"OKLab 2-stop CONSTANT edge failed (>=): {c_c2}"
+    assert c_e2[0] > c_l2[0] + 0.1, f"OKLab 2-stop EASE ({c_e2[0]:.3f}) vs LINEAR ({c_l2[0]:.3f}) did not diverge"
+    assert c_c3[1] > 0.8 and c_c3[0] < 0.05 and c_c3[2] < 0.05, f"OKLab 3-stop CONSTANT LUT bled: {c_c3}"
+
+    # 3) OB_HIDE_CAMERA shadow caster + Film Transparent & Environment pass
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 160
+    sc.render.resolution_y = 120
+    sc.eevee.taa_render_samples = 2
+    sc.render.film_transparent = True
+    vl = sc.view_layers[0]
+    vl.use_pass_environment = True
+
+    wo = bpy.data.worlds.new("TransEnvWorld")
+    wnt = ensure_world_nodes(wo)
+    wbg = wnt.nodes["Background"]
+    wbg.inputs["Color"].default_value = (0.15, 0.45, 0.85, 1.0)
+    wbg.inputs["Strength"].default_value = 1.0
+    sc.world = wo
+
+    cam = add_camera(sc, "RegCam3", (0.0, -6.0, 2.5), (0.0, 0.0, 0.0), lens=35.0)
+    add_sun(sc, "DownSun", (0.0, 0.0, -1.0), energy=4.0, angle=math.radians(0.5))
+
+    bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0.0, 0.0, 0.0))
+    fl = bpy.context.active_object
+    fl.scale = (3.0, 1.5, 1.0)
+    flm, flnt, flout = new_material("LitFloor")
+    flb = flnt.nodes.new("ShaderNodeBsdfPrincipled")
+    flb.inputs["Base Color"].default_value = (0.9, 0.9, 0.9, 1.0)
+    flnt.links.new(flb.outputs["BSDF"], flout.inputs["Surface"])
+    fl.data.materials.append(flm)
+
+    bpy.ops.mesh.primitive_cube_add(size=1.1, location=(0.0, 0.0, 2.0))
+    blocker = bpy.context.active_object
+    blocker.visible_camera = False
+
+    tree = bpy.data.node_groups.new("RegFilmTransComp", "CompositorNodeTree")
+    sc.compositing_node_group = tree
+    rl = tree.nodes.new("CompositorNodeRLayers")
+    fout = tree.nodes.new("CompositorNodeOutputFile")
+    fout.directory = str(TMP_DIR) + "/"
+    fout.file_name = ""
+    fout.format.media_type = "IMAGE"
+    fout.format.file_format = "OPEN_EXR"
+    fout.format.color_mode = "RGBA"
+    fout.format.color_depth = "32"
+    for nm, sock in [("RegComb", rl.outputs["Image"]), ("RegEnv", rl.outputs["Environment"])]:
+        fout.file_output_items.new("RGBA", nm)
+        tree.links.new(sock, fout.inputs[nm])
+
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.image_settings.color_depth = "32"
+    sc.render.filepath = str(TMP_DIR / "reg_ft_dummy.exr")
+    bpy.ops.render.render(write_still=True)
+
+    comb_files = sorted(TMP_DIR.glob("RegComb*.exr"))
+    env_files = sorted(TMP_DIR.glob("RegEnv*.exr"))
+    assert comb_files and env_files, "Missing Film Transparent compositor outputs"
+    arr_comb = load_image_rgba(comb_files[0])
+    arr_env = load_image_rgba(env_files[0])
+
+    # Floor center (in blocker's shadow, camera sees floor through invisible blocker) vs lit side
+    f_shad = sample_ndc(arr_comb[..., :3], *proj_point(sc, cam, (0.0, 0.0, 0.0)), radius=3)
+    f_lit = sample_ndc(arr_comb[..., :3], *proj_point(sc, cam, (2.0, 0.0, 0.0)), radius=3)
+    # Sky top-right corner
+    sky_comb = sample_ndc(arr_comb, 0.9, 0.9, radius=3)
+    sky_env = sample_ndc(arr_env[..., :3], 0.9, 0.9, radius=3)
+    print(f"OB_HIDE_CAMERA shadow={f_shad.mean():.3f} lit={f_lit.mean():.3f}, sky_alpha={sky_comb[3]:.3f}, env={sky_env.round(3)}")
+    assert f_lit.mean() > f_shad.mean() * 2.5 + 0.1, (
+        f"OB_HIDE_CAMERA blocker failed to cast shadow: shad={f_shad.mean():.3f}, lit={f_lit.mean():.3f}"
+    )
+    assert sky_comb[3] < 0.02, f"Film Transparent sky alpha not zero: {sky_comb[3]:.3f}"
+    assert sky_env[2] > 0.7 and sky_env[0] < 0.25, f"Environment pass missing world color under Film Transparent: {sky_env}"
+    print("PASS: P0/P1 regression assertions passed")
+
+
 if __name__ == "__main__":
     try:
         test_1_goo44_and_stock4x_compat()
         test_2_master_showcase()
         test_3_stock_eevee_sanity()
+        test_4_p0_p1_regressions()
         print("\nALL_GOO_CI_TESTS_PASSED")
     finally:
         shutil.rmtree(TMP_DIR, ignore_errors=True)

@@ -514,10 +514,79 @@ _classes = (
 )
 
 _register, _unregister = register_classes_factory(classes=_classes)
+_GOO_COMPAT_PANELS = []
+_GOO_COMPAT_EXCLUDE_PANELS = {
+    "DATA_PT_light",
+    "DATA_PT_lightprobe",
+    "DATA_PT_lightprobe_visibility",
+    "DATA_PT_lightprobe_display",
+    "EEVEE_MATERIAL_PT_viewport_settings",
+}
+_GOO_COMPAT_EXTRA_PANELS = (
+    "RENDER_PT_eevee_hair",
+    "RENDER_PT_eevee_performance",
+    "RENDER_PT_eevee_performance_compositor",
+    "RENDER_PT_eevee_performance_compositor_denoise_settings",
+    "RENDER_PT_eevee_performance_viewport",
+    "DATA_PT_EEVEE_light_distance",
+)
+
+
+def _iter_panel_subclasses(base):
+    for sub in base.__subclasses__():
+        yield sub
+        yield from _iter_panel_subclasses(sub)
+
+
+def register_goo_compat_panels():
+    _GOO_COMPAT_PANELS.clear()
+    seen = set()
+    targets = []
+
+    for panel in _iter_panel_subclasses(Panel):
+        name = getattr(panel, "__name__", "")
+        if not name or name in seen or name in _GOO_COMPAT_EXCLUDE_PANELS:
+            continue
+        compat = getattr(panel, "COMPAT_ENGINES", None)
+        if compat is not None and "BLENDER_RENDER" in compat and "GOO_ENGINE" not in compat:
+            seen.add(name)
+            targets.append(panel)
+
+    for name in _GOO_COMPAT_EXTRA_PANELS:
+        if name in seen:
+            continue
+        panel = getattr(bpy.types, name, None)
+        if panel is None:
+            continue
+        compat = getattr(panel, "COMPAT_ENGINES", None)
+        if compat is not None and "GOO_ENGINE" not in compat:
+            seen.add(name)
+            targets.append(panel)
+
+    for panel in targets:
+        compat = panel.COMPAT_ENGINES
+        if isinstance(compat, set):
+            compat.add("GOO_ENGINE")
+            _GOO_COMPAT_PANELS.append((panel, None))
+        else:
+            _GOO_COMPAT_PANELS.append((panel, compat))
+            panel.COMPAT_ENGINES = set(compat) | {"GOO_ENGINE"}
+
+
+def unregister_goo_compat_panels():
+    for panel, orig in reversed(_GOO_COMPAT_PANELS):
+        if orig is None:
+            compat = getattr(panel, "COMPAT_ENGINES", None)
+            if isinstance(compat, set):
+                compat.discard("GOO_ENGINE")
+        else:
+            panel.COMPAT_ENGINES = orig
+    _GOO_COMPAT_PANELS.clear()
 
 
 def register():
     _register()
+    register_goo_compat_panels()
     Material.light_groups = PointerProperty(type=LightGroups)
     Light.light_groups = PointerProperty(type=LightGroups)
     ShaderNodeShaderInfo.light_groups = PointerProperty(type=LightGroups)
@@ -544,4 +613,5 @@ def unregister():
         if hasattr(cls_type, "light_groups"):
             del cls_type.light_groups
 
+    unregister_goo_compat_panels()
     _unregister()

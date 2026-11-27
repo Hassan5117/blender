@@ -45,7 +45,7 @@ void register_node_type_sh_set_depth()
   ntype.enum_name_legacy = "SET_DEPTH";
   ntype.nclass = NODE_CLASS_SHADER;
   ntype.declare = file_ns::node_declare;
-  ntype.add_ui_poll = object_eevee_shader_nodes_poll;
+  ntype.add_ui_poll = object_goo_shader_nodes_poll;
   ntype.gpu_fn = file_ns::node_shader_gpu_set_depth;
 
   bke::node_register_type(ntype);

@@ -64,23 +64,23 @@ void MotionBlurModule::begin_sync(const Scene *scene, const ViewLayer *vl, bool 
   const GPUSamplerState nearest{GPU_SAMPLER_FILTERING_DEFAULT};
 
   velocity_ps_.init();
-  velocity_ps_.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL);
+  velocity_ps_.state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL);
 
   vel_mesh_cull_sub_ = &velocity_ps_.sub("VelMeshCull");
-  vel_mesh_cull_sub_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL |
+  vel_mesh_cull_sub_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL |
                                 DRW_STATE_CULL_BACK);
   vel_mesh_cull_sub_->shader_set(sh.velocity_mesh.get());
   vel_mesh_cull_sub_->bind_ubo("goo_mblur_buf", mblur_buf_);
   vel_mesh_cull_sub_->bind_ssbo("goo_vel_buf", vel_buf_);
 
   vel_mesh_nocull_sub_ = &velocity_ps_.sub("VelMeshNoCull");
-  vel_mesh_nocull_sub_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL);
+  vel_mesh_nocull_sub_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL);
   vel_mesh_nocull_sub_->shader_set(sh.velocity_mesh.get());
   vel_mesh_nocull_sub_->bind_ubo("goo_mblur_buf", mblur_buf_);
   vel_mesh_nocull_sub_->bind_ssbo("goo_vel_buf", vel_buf_);
 
   vel_curves_sub_ = &velocity_ps_.sub("VelCurves");
-  vel_curves_sub_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL);
+  vel_curves_sub_->state_set(DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_EQUAL);
   vel_curves_sub_->shader_set(sh.velocity_curves.get());
   vel_curves_sub_->bind_ubo("goo_mblur_buf", mblur_buf_);
   vel_curves_sub_->bind_ssbo("goo_vel_buf", vel_buf_);

@@ -461,6 +461,12 @@ class OBJECT_PT_visibility(ObjectButtonsPanel, Panel):
                 col.prop(ob, "hide_probe_volume", text="Volume", toggle=False, invert_checkbox=True)
                 col.prop(ob, "hide_probe_sphere", text="Sphere", toggle=False, invert_checkbox=True)
                 col.prop(ob, "hide_probe_plane", text="Plane", toggle=False, invert_checkbox=True)
+        elif context.engine == 'GOO_ENGINE':
+            if ob.type in {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'CURVES', 'POINTCLOUD', 'VOLUME'}:
+                layout.separator()
+                col = layout.column(heading="Ray Visibility")
+                col.prop(ob, "visible_camera", text="Camera", toggle=False)
+                col.prop(ob, "visible_shadow", text="Shadow", toggle=False)
 
         if ob.type == 'GREASEPENCIL':
             col = layout.column(heading="Grease Pencil")

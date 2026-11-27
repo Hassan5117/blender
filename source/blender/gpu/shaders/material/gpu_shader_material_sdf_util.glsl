@@ -27,6 +27,16 @@ float sdf_safe_sqrt(float a)
   return sqrt(max(0.0f, a));
 }
 
+float sdf_cbrt(float x)
+{
+  return (abs(x) > 1e-20f) ? sign(x) * pow(abs(x), 1.0f / 3.0f) : 0.0f;
+}
+
+float2 sdf_cbrt(float2 x)
+{
+  return float2(sdf_cbrt(x.x), sdf_cbrt(x.y));
+}
+
 float sdf_safe_mod(float a, float b)
 {
   return (b != 0.0f) ? a - b * floor(a / b) : 0.0f;
@@ -266,7 +276,7 @@ float sdf_op_union_columns(float a, float b, float r, float n)
   n += 1.0f;
   if ((a < r) && (b < r) && (n > 1.0f)) {
     float2 p = float2(a, b);
-    float columnradius = r * M_SQRT2 / ((n - 1.0f) * 2.0f + M_SQRT2);
+    float columnradius = safe_divide(r * M_SQRT2, (n - 1.0f) * 2.0f + M_SQRT2);
     p = sdf_rotate_45(p);
     p.x -= M_SQRT2 * 0.5f * r;
     p.x += columnradius * M_SQRT2;
@@ -288,7 +298,7 @@ float sdf_op_diff_columns(float a, float b, float r, float n)
   float m = min(a, b);
   if ((a < r) && (b < r) && (n > 0.0f)) {
     float2 p = float2(a, b);
-    float columnradius = r * M_SQRT2 / ((n - 1.0f) * 2.0f + M_SQRT2);
+    float columnradius = safe_divide(r * M_SQRT2, (n - 1.0f) * 2.0f + M_SQRT2);
     p = sdf_rotate_45(p);
     p.y += columnradius;
     p.x -= M_SQRT2 * 0.5f * r;
@@ -456,7 +466,7 @@ float sdf_op_polar(float2 &p, float repetitions)
   if (angle == 0.0f) {
     return 0.0f;
   }
-  float a = atan2(p.y, p.x) + angle * 0.5f;
+  float a = (dot(p, p) > 0.0f) ? (atan2(p.y, p.x) + angle * 0.5f) : (angle * 0.5f);
   float r = length(p);
   float c = floor(a / angle);
   a = sdf_safe_mod(a, angle) - angle * 0.5f;

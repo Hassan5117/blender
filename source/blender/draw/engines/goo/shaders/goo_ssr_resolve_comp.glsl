@@ -6,6 +6,7 @@
 
 COMPUTE_SHADER_CREATE_INFO(goo_ssr_resolve)
 
+#include "draw_view_lib.glsl"
 #include "gpu_shader_math_base_lib.glsl"
 #include "gpu_shader_utildefines_lib.glsl"
 
@@ -32,6 +33,7 @@ void main()
   }
   else {
     float center_d = texelFetch(hiz_depth_tx, texel, 0).r;
+    float center_z = -drw_depth_screen_to_view(center_d);
     float2 trace_f = (float2(texel) + 0.5f) * 0.5f - 0.5f;
     int2 t0 = int2(floor(trace_f));
     float2 weighted_uv = float2(0.0f);
@@ -45,7 +47,8 @@ void main()
         int2 tc = clamp(t0 + int2(dx, dy), int2(0), trace_extent - int2(1));
         int2 rc = clamp(tc * 2, int2(0), render_extent - int2(1));
         float d_nbr = texelFetch(hiz_depth_tx, rc, 0).r;
-        float w = 1.0f / (1e-4f + abs(center_d - d_nbr) * 200.0f);
+        float nbr_z = -drw_depth_screen_to_view(d_nbr);
+        float w = 1.0f / (1e-4f + abs(center_z - nbr_z) * 10.0f);
         float4 h = texelFetch(ssr_hit_tx, tc, 0);
         if (h.w > 0.0f) {
           weighted_uv += h.xy * (w * h.w);

@@ -7,7 +7,8 @@
 float water_ripples_bias(float x, float b)
 {
   float safe_b = clamp(b, 0.01f, 0.99f);
-  return x / ((1.0f / safe_b - 2.0f) * (1.0f - x) + 1.0f);
+  float denom = (1.0f / safe_b - 2.0f) * (1.0f - x) + 1.0f;
+  return x / max(denom, 1e-6f);
 }
 
 float water_ripples_hash12(float2 p, float hash_scale)
@@ -195,7 +196,7 @@ void node_water_ripples(float3 vector,
   }
   else if (imode == 3) {
     /* CAUSTIC MODE */
-    float2 p = uv * scale;
+    float2 p = uv * safe_scale;
     float a = 1.0f;
     float scale_safe = max(bias_amount, 1e-3f);
     float3 k = float3(p.x / scale_safe * detail, p.y / scale_safe * detail, sin(time * 0.2f));
@@ -208,7 +209,7 @@ void node_water_ripples(float3 vector,
     a = min(a, length(0.5f - fract(k)));
     k = m * k;
     a = min(a, length(0.5f - fract(k)));
-    float caustic = pow(max(a, 0.0f), detail) * 25.0f * intensity;
+    float caustic = ((a > 0.0f) ? pow(a, max(detail, 1e-4f)) : 0.0f) * 25.0f * intensity;
     distorted_vector = vector;
     mask = clamp(caustic, 0.0f, 1.0f);
   }
@@ -216,7 +217,7 @@ void node_water_ripples(float3 vector,
     /* Fallback distortion mode */
     float2 base_uv = uv;
     float hash_scale = 1031.0f / 10000.0f;
-    float2 noise_uv = uv * scale;
+    float2 noise_uv = uv * safe_scale;
     float2 t = float2(water_ripples_hash12(noise_uv, hash_scale),
                       water_ripples_hash12(noise_uv + float2(0.1f, 0.1f), hash_scale));
     if (detail > 0.5f) {

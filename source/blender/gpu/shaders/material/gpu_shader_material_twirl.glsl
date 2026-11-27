@@ -11,7 +11,7 @@ void node_twirl(float3 vector, float3 center, float amount, float3 &result)
   float uv_x = vector.x - center.x;
   float uv_y = vector.y - center.y;
   float radius = sqrt(uv_x * uv_x + uv_y * uv_y);
-  float angle = atan2(uv_y, uv_x);
+  float angle = (radius > 1e-6f) ? atan2(uv_y, uv_x) : 0.0f;
   angle += radius * amount;
   float shifted_x = cos(angle) * radius;
   float shifted_y = sin(angle) * radius;

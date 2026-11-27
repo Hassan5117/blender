@@ -173,6 +173,9 @@ static int node_shader_gpu_sdf_primitive(GPUMaterial *mat,
   node_shader_gpu_default_tex_coord(mat, node, &in[0].link);
   node_shader_gpu_tex_mapping(mat, node, in, out);
   const NodeSdfPrimitive *sdf = static_cast<const NodeSdfPrimitive *>(node->storage);
+  if (sdf == nullptr) {
+    return 0;
+  }
   const char *name = node_shader_sdf_primitive_get_name(sdf->mode);
   if (name != nullptr) {
     const float invert = sdf->invert ? 1.0f : -1.0f;
@@ -187,6 +190,10 @@ static void node_shader_label_sdf_primitive(const bNodeTree * /*ntree*/,
                                             int label_maxncpy)
 {
   const NodeSdfPrimitive *node_storage = static_cast<const NodeSdfPrimitive *>(node->storage);
+  if (node_storage == nullptr) {
+    BLI_strncpy_utf8(label, IFACE_("Unknown SDF Primitive"), label_maxncpy);
+    return;
+  }
   const char *name;
   const bool enum_label = RNA_enum_name(
       rna_enum_node_sdf_primitive_items, node_storage->mode, &name);
@@ -199,6 +206,9 @@ static void node_shader_label_sdf_primitive(const bNodeTree * /*ntree*/,
 static void node_shader_update_sdf_primitive(bNodeTree *ntree, bNode *node)
 {
   const NodeSdfPrimitive *sdf = static_cast<const NodeSdfPrimitive *>(node->storage);
+  if (sdf == nullptr) {
+    return;
+  }
 
   Span<bNodeSocket *> inputs = node->input_sockets();
   bNodeSocket *sock_radius = inputs[2];

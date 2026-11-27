@@ -19,15 +19,26 @@ float4 goo_surface_frag_exec()
   nodetree_surface(0.5f);
 
   eObjectInfoFlag ob_flag = object_infos_get().flag;
+  float opacity = saturate(1.0f - reduce_add(g_goo_transmittance) * (1.0f / 3.0f));
   if ((uint(ob_flag) & uint(OBJECT_HOLDOUT)) != 0u) {
-    g_holdout = saturate(1.0f - reduce_add(g_goo_transmittance) * (1.0f / 3.0f));
+    g_holdout = opacity;
     g_goo_radiance = float3(0.0f);
   }
 
   float holdout = saturate(g_holdout);
   float vis = 1.0f - holdout;
-  float alpha = saturate(1.0f - reduce_add(g_goo_transmittance) * (1.0f / 3.0f)) * vis;
   float3 final_radiance = g_goo_radiance * vis;
+
+  if ((goo_material_flags & GOO_MAT_FLAG_ALPHA_CLIP) != 0) {
+    if (opacity <= goo_alpha_threshold) {
+      discard;
+    }
+  }
+  else if ((goo_material_flags & GOO_MAT_FLAG_ALPHA_HASHED) != 0) {
+    if (opacity < goo_hashed_alpha_threshold(g_data.P)) {
+      discard;
+    }
+  }
 
 #ifdef GOO_SSS_WRITE
   if ((goo_probe_buf.capture_flags & GOO_CAPTURE_NO_SSR) == 0 &&
@@ -55,23 +66,14 @@ float4 goo_surface_frag_exec()
 #endif
 
   float4 color_out;
-  if ((goo_material_flags & GOO_MAT_FLAG_ALPHA_CLIP) != 0) {
-    if (alpha <= goo_alpha_threshold) {
-      discard;
-    }
-    color_out = float4(final_radiance / max(alpha, 1e-4f), 1.0f);
-  }
-  else if ((goo_material_flags & GOO_MAT_FLAG_ALPHA_HASHED) != 0) {
-    if (alpha < goo_hashed_alpha_threshold(g_data.P)) {
-      discard;
-    }
-    color_out = float4(final_radiance / max(alpha, 1e-4f), 1.0f);
+  if ((goo_material_flags & (GOO_MAT_FLAG_ALPHA_CLIP | GOO_MAT_FLAG_ALPHA_HASHED)) != 0) {
+    color_out = float4(final_radiance / max(opacity, 1e-4f), vis);
   }
   else if ((goo_material_flags & GOO_MAT_FLAG_ALPHA_BLEND) != 0) {
-    color_out = float4(final_radiance, alpha);
+    color_out = float4(final_radiance, opacity);
   }
   else {
-    color_out = float4(final_radiance, 1.0f - holdout);
+    color_out = float4(final_radiance, vis);
   }
 
   goo_store_surface_passes(int2(gl_FragCoord.xy), holdout, drw_resource_id());
@@ -99,9 +101,7 @@ float4 goo_surface_frag_exec()
 #endif
 
 #ifdef GOO_USE_SET_DEPTH
-  if (g_goo_frag_depth_set) {
-    gl_FragDepth = g_goo_frag_depth;
-  }
+  gl_FragDepth = g_goo_frag_depth;
 #endif
 
   return color_out;

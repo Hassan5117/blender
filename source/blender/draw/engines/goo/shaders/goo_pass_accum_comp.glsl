@@ -31,7 +31,9 @@ void main()
 
     float4 prev = (sample_index == 0) ? float4(0.0f) :
                                         imageLoadFast(accum_color_img, int3(dst_texel, layer));
-    imageStoreFast(accum_color_img, int3(dst_texel, layer), prev + val * sample_weight);
+    float4 next_color = (accum_blend != 0) ? ((sample_index == 0) ? val : mix(prev, val, sample_weight)) :
+                                             (prev + val * sample_weight);
+    imageStoreFast(accum_color_img, int3(dst_texel, layer), next_color);
   }
 
   if (goo_pass_buf.depth_id >= 0) {
@@ -50,13 +52,16 @@ void main()
       bool is_persp = drw_view().winmat[3][3] == 0.0f;
       float mist_dist = is_persp ? length(vP) : abs(vP.z);
       mist = saturate(mist_dist * goo_pass_buf.mist_params.x + goo_pass_buf.mist_params.y);
-      mist = pow(mist, max(goo_pass_buf.mist_params.z, 1e-4f));
+      mist = (mist > 0.0f) ? pow(mist, max(goo_pass_buf.mist_params.z, 1e-4f)) : 0.0f;
     }
     float prev_mist = (sample_index == 0) ?
                           0.0f :
                           imageLoadFast(accum_value_img, int3(dst_texel, goo_pass_buf.mist_id)).r;
+    float next_mist = (accum_blend != 0) ?
+                          ((sample_index == 0) ? mist : mix(prev_mist, mist, sample_weight)) :
+                          (prev_mist + mist * sample_weight);
     imageStoreFast(
-        accum_value_img, int3(dst_texel, goo_pass_buf.mist_id), float4(prev_mist + mist * sample_weight));
+        accum_value_img, int3(dst_texel, goo_pass_buf.mist_id), float4(next_mist));
   }
 
   for (int i = 0; i < goo_pass_buf.aov_value_len; i++) {
@@ -65,8 +70,11 @@ void main()
     float prev_val = (sample_index == 0) ?
                          0.0f :
                          imageLoadFast(accum_value_img, int3(dst_texel, accum_layer)).r;
+    float next_val = (accum_blend != 0) ?
+                         ((sample_index == 0) ? val : mix(prev_val, val, sample_weight)) :
+                         (prev_val + val * sample_weight);
     imageStoreFast(
-        accum_value_img, int3(dst_texel, accum_layer), float4(prev_val + val * sample_weight));
+        accum_value_img, int3(dst_texel, accum_layer), float4(next_val));
   }
 
   if (goo_pass_buf.crypto_flags != 0) {
@@ -88,6 +96,10 @@ void main()
         float4 pair = (sample_index == 0) ?
                           float4(0.0f) :
                           imageLoadFast(accum_crypto_img, int3(dst_texel, base_slice + p));
+        if (accum_blend != 0 && sample_index > 0) {
+          pair.y *= (1.0f - sample_weight);
+          pair.w *= (1.0f - sample_weight);
+        }
         slots[p * 2] = pair.xy;
         slots[p * 2 + 1] = pair.zw;
       }

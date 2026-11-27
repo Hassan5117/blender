@@ -630,9 +630,9 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
     return;
   }
 
-  /* EEVEE supports passes. */
+  /* EEVEE and Goo Engine support passes. */
   const Scene *scene = CTX_data_scene(&parameters.C);
-  if (StringRef(scene->r.engine) == RE_engine_id_BLENDER_EEVEE) {
+  if (ELEM(StringRef(scene->r.engine), RE_engine_id_BLENDER_EEVEE, RE_engine_id_GOO_ENGINE)) {
     return;
   }
 

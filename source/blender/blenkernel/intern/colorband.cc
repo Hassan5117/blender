@@ -718,7 +718,9 @@ bool BKE_colorband_evaluate_oklab(const ColorBand *coba, float in, float out[4])
     return false;
   }
 
-  if (coba->tot == 1 || in <= coba->data[0].pos) {
+  const int ipotype = coba->ipotype;
+
+  if (coba->tot == 1) {
     const CBData *cbd = &coba->data[0];
     out[0] = cbd->r;
     out[1] = cbd->g;
@@ -727,8 +729,10 @@ bool BKE_colorband_evaluate_oklab(const ColorBand *coba, float in, float out[4])
     return true;
   }
 
-  if (in >= coba->data[coba->tot - 1].pos) {
-    const CBData *cbd = &coba->data[coba->tot - 1];
+  if (in <= coba->data[0].pos &&
+      ELEM(ipotype, COLBAND_INTERP_LINEAR, COLBAND_INTERP_EASE, COLBAND_INTERP_CONSTANT))
+  {
+    const CBData *cbd = &coba->data[0];
     out[0] = cbd->r;
     out[1] = cbd->g;
     out[2] = cbd->b;
@@ -736,37 +740,108 @@ bool BKE_colorband_evaluate_oklab(const ColorBand *coba, float in, float out[4])
     return true;
   }
 
-  int right_index = 1;
-  while (right_index < coba->tot - 1 && coba->data[right_index].pos <= in) {
-    right_index++;
-  }
-  const CBData *left = &coba->data[right_index - 1];
-  const CBData *right = &coba->data[right_index];
-
-  const float span = right->pos - left->pos;
-  float factor = (span > 1e-6f) ? clamp_f((in - left->pos) / span, 0.0f, 1.0f) : 0.0f;
-
-  if (coba->ipotype == COLBAND_INTERP_EASE) {
-    const float fac2 = factor * factor;
-    factor = 3.0f * fac2 - 2.0f * fac2 * factor;
+  CBData left_edge, right_edge;
+  const CBData *cbd1 = coba->data;
+  const CBData *cbd2 = nullptr;
+  int a = 0;
+  for (; a < coba->tot; a++, cbd1++) {
+    if (cbd1->pos > in) {
+      break;
+    }
   }
 
-  const float left_linear[3] = {left->r, left->g, left->b};
-  const float right_linear[3] = {right->r, right->g, right->b};
+  if (a == coba->tot) {
+    cbd2 = cbd1 - 1;
+    right_edge = *cbd2;
+    right_edge.pos = 1.0f;
+    cbd1 = &right_edge;
+  }
+  else if (a == 0) {
+    left_edge = *cbd1;
+    left_edge.pos = 0.0f;
+    cbd2 = &left_edge;
+  }
+  else {
+    cbd2 = cbd1 - 1;
+  }
 
-  float left_oklab[3], right_oklab[3];
-  linear_srgb_to_oklab(left_linear, left_oklab);
-  linear_srgb_to_oklab(right_linear, right_oklab);
+  if (a == coba->tot &&
+      ELEM(ipotype, COLBAND_INTERP_LINEAR, COLBAND_INTERP_EASE, COLBAND_INTERP_CONSTANT))
+  {
+    out[0] = cbd2->r;
+    out[1] = cbd2->g;
+    out[2] = cbd2->b;
+    out[3] = cbd2->a;
+    return true;
+  }
+
+  if (ipotype == COLBAND_INTERP_CONSTANT) {
+    out[0] = cbd2->r;
+    out[1] = cbd2->g;
+    out[2] = cbd2->b;
+    out[3] = cbd2->a;
+    return true;
+  }
+
+  const float span = cbd1->pos - cbd2->pos;
+  float factor;
+  if (span != 0.0f) {
+    factor = (in - cbd2->pos) / span;
+  }
+  else {
+    factor = (a != coba->tot) ? 0.0f : 1.0f;
+  }
 
   float mixed_oklab[3];
-  for (int i = 0; i < 3; i++) {
-    mixed_oklab[i] = left_oklab[i] + factor * (right_oklab[i] - left_oklab[i]);
+  float mixed_alpha;
+
+  if (ELEM(ipotype, COLBAND_INTERP_B_SPLINE, COLBAND_INTERP_CARDINAL)) {
+    const CBData *cbd0 = (a >= coba->tot - 1) ? cbd1 : (cbd1 + 1);
+    const CBData *cbd3 = (a < 2) ? cbd2 : (cbd2 - 1);
+
+    CLAMP(factor, 0.0f, 1.0f);
+
+    float t[4];
+    key_curve_position_weights(
+        factor, t, (ipotype == COLBAND_INTERP_CARDINAL) ? KEY_CARDINAL : KEY_BSPLINE);
+
+    const float c3_lin[3] = {cbd3->r, cbd3->g, cbd3->b};
+    const float c2_lin[3] = {cbd2->r, cbd2->g, cbd2->b};
+    const float c1_lin[3] = {cbd1->r, cbd1->g, cbd1->b};
+    const float c0_lin[3] = {cbd0->r, cbd0->g, cbd0->b};
+    float ok3[3], ok2[3], ok1[3], ok0[3];
+    linear_srgb_to_oklab(c3_lin, ok3);
+    linear_srgb_to_oklab(c2_lin, ok2);
+    linear_srgb_to_oklab(c1_lin, ok1);
+    linear_srgb_to_oklab(c0_lin, ok0);
+
+    for (int i = 0; i < 3; i++) {
+      mixed_oklab[i] = t[3] * ok3[i] + t[2] * ok2[i] + t[1] * ok1[i] + t[0] * ok0[i];
+    }
+    mixed_alpha = t[3] * cbd3->a + t[2] * cbd2->a + t[1] * cbd1->a + t[0] * cbd0->a;
+  }
+  else {
+    factor = clamp_f(factor, 0.0f, 1.0f);
+    if (ipotype == COLBAND_INTERP_EASE) {
+      const float fac2 = factor * factor;
+      factor = 3.0f * fac2 - 2.0f * fac2 * factor;
+    }
+
+    const float left_linear[3] = {cbd2->r, cbd2->g, cbd2->b};
+    const float right_linear[3] = {cbd1->r, cbd1->g, cbd1->b};
+
+    float left_oklab[3], right_oklab[3];
+    linear_srgb_to_oklab(left_linear, left_oklab);
+    linear_srgb_to_oklab(right_linear, right_oklab);
+
+    for (int i = 0; i < 3; i++) {
+      mixed_oklab[i] = left_oklab[i] + factor * (right_oklab[i] - left_oklab[i]);
+    }
+    mixed_alpha = cbd2->a + factor * (cbd1->a - cbd2->a);
   }
 
   float mixed_linear[3];
   oklab_to_linear_srgb(mixed_oklab, mixed_linear);
-
-  const float mixed_alpha = left->a + factor * (right->a - left->a);
 
   out[0] = clamp_f(mixed_linear[0], 0.0f, 1.0f);
   out[1] = clamp_f(mixed_linear[1], 0.0f, 1.0f);
@@ -780,11 +855,12 @@ void BKE_colorband_evaluate_table_rgba_oklab(const ColorBand *coba, float **arra
   *size = CM_TABLE + 1;
   *array = MEM_new_array_zeroed<float>(4 * size_t(*size), "OKLab ColorBand");
 
-  ColorBand coba_ease = *coba;
-  coba_ease.ipotype = COLBAND_INTERP_EASE;
+  if (coba == nullptr) {
+    return;
+  }
 
   for (int a = 0; a < *size; a++) {
-    BKE_colorband_evaluate_oklab(&coba_ease, float(a) / float(CM_TABLE), &(*array)[a * 4]);
+    BKE_colorband_evaluate_oklab(coba, float(a) / float(CM_TABLE), &(*array)[a * 4]);
   }
 }
 

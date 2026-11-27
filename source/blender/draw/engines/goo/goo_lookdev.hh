@@ -37,6 +37,7 @@ struct LookdevParameters {
   LookdevParameters();
   explicit LookdevParameters(const View3D *v3d);
 
+  bool lighting_equals(const LookdevParameters &other) const;
   bool operator==(const LookdevParameters &other) const;
   bool operator!=(const LookdevParameters &other) const;
 };
@@ -46,6 +47,7 @@ class LookdevWorld {
   bNode *environment_node_ = nullptr;
   bNodeSocketValueFloat *intensity_socket_ = nullptr;
   bNodeSocketValueFloat *angle_socket_ = nullptr;
+  bNodeSocketValueFloat *world_angle_socket_ = nullptr;
   bNodeSocketValueVector *flip_y_socket_ = nullptr;
   int *xform_socket_ = nullptr;
   float *rotation_x_socket_ = nullptr;

@@ -504,6 +504,22 @@ static void ntree_shader_weight_tree_invert(bNodeTree *ntree, bNode *output_node
     thickness_link = thickness_output->link;
     thickness_output->link = nullptr;
   }
+  struct SetDepthLink {
+    bNode *node;
+    bNodeSocket *sock;
+    bNodeLink *link;
+  };
+  Vector<SetDepthLink> set_depth_links;
+  for (bNode &node : ntree->nodes) {
+    if (node.type_legacy == SH_NODE_SET_DEPTH) {
+      bNodeSocket *depth_sock = ntree_shader_node_input_get(&node, 1);
+      if (depth_sock && depth_sock->link) {
+        /* Detach View Depth input so backwards traversal only follows closure links. */
+        set_depth_links.append({&node, depth_sock, depth_sock->link});
+        depth_sock->link = nullptr;
+      }
+    }
+  }
   /* Init tmp flag. */
   for (bNode &node : ntree->nodes) {
     node.runtime->tmp_flag = -1;
@@ -733,6 +749,9 @@ static void ntree_shader_weight_tree_invert(bNodeTree *ntree, bNode *output_node
                        *thickness_link->fromsock,
                        *output_node,
                        *thickness_output);
+  }
+  for (const SetDepthLink &item : set_depth_links) {
+    bke::node_add_link(*ntree, *item.link->fromnode, *item.link->fromsock, *item.node, *item.sock);
   }
   BKE_ntree_update_without_main(*ntree);
 }

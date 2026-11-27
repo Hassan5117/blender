@@ -88,6 +88,8 @@ class ProbeModule {
   Texture planar_tx_ = {"goo.planar_tx"};
   Texture capture_cube_tx_ = {"goo.capture_cube_tx"};
   Texture capture_depth_tx_ = {"goo.capture_depth_tx"};
+  Texture vol_capture_cube_tx_ = {"goo.vol_capture_cube_tx"};
+  Texture vol_capture_depth_tx_ = {"goo.vol_capture_depth_tx"};
   Texture planar_depth_tx_ = {"goo.planar_depth_tx"};
 
   Texture dummy_env_tx_ = {"goo.dummy_env_tx"};

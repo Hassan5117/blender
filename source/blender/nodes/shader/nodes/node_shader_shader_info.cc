@@ -54,15 +54,25 @@ static int node_shader_gpu_shader_info(GPUMaterial *mat,
 
   auto *info = static_cast<NodeShaderInfo *>(node->storage);
   if (info && info->use_own_light_groups) {
-    /* GPU_uniform supports floats only; shader reinterprets bits via floatBitsToInt(). */
+    /* Split 32-bit bitmasks into exact 16-bit integer floats so GPU_uniform never encodes NaN/Inf. */
+    float lg_lo[4], lg_hi[4], lgs_lo[4], lgs_hi[4];
+    for (int i = 0; i < 4; i++) {
+      const uint32_t lg = uint32_t(info->light_group_bits[i]);
+      const uint32_t lgs = uint32_t(info->light_group_shadow_bits[i]);
+      lg_lo[i] = float(lg & 0xFFFFu);
+      lg_hi[i] = float((lg >> 16) & 0xFFFFu);
+      lgs_lo[i] = float(lgs & 0xFFFFu);
+      lgs_hi[i] = float((lgs >> 16) & 0xFFFFu);
+    }
     return GPU_stack_link(mat,
                           node,
                           "node_shader_info_light_groups",
                           in,
                           out,
-                          GPU_uniform(reinterpret_cast<const float *>(info->light_group_bits)),
-                          GPU_uniform(
-                              reinterpret_cast<const float *>(info->light_group_shadow_bits)));
+                          GPU_uniform(lg_lo),
+                          GPU_uniform(lg_hi),
+                          GPU_uniform(lgs_lo),
+                          GPU_uniform(lgs_hi));
   }
   return GPU_stack_link(mat, node, "node_shader_info", in, out);
 }
@@ -85,7 +95,7 @@ void register_node_type_sh_shader_info()
   ntype.declare = file_ns::node_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_shader_info;
   ntype.initfunc = file_ns::node_shader_init_shader_info;
-  ntype.add_ui_poll = object_eevee_shader_nodes_poll;
+  ntype.add_ui_poll = object_goo_shader_nodes_poll;
 
   bke::node_type_storage(
       ntype, "NodeShaderInfo", node_free_standard_storage, node_copy_standard_storage);

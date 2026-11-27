@@ -155,7 +155,7 @@ void Bloom::render(Manager &manager,
 
   /* Upsample and accumulate. */
   for (int i = iteration_len_ - 2; i >= 0; i--) {
-    unf_source_texel_size_ = downsample_texel_size_[i];
+    unf_source_texel_size_ = downsample_texel_size_[i + 1];
     unf_source_tx_ = last;
     unf_base_tx_ = downsample_tx_[i];
     accum_fb_[i].bind();

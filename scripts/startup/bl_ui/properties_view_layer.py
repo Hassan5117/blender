@@ -131,9 +131,10 @@ class VIEWLAYER_PT_eevee_layer_passes_data(ViewLayerButtonsPanel, Panel):
         col.prop(view_layer, "use_pass_mist")
         col.prop(view_layer, "use_pass_normal")
         col.prop(view_layer, "use_pass_position")
-        sub = col.column()
-        sub.active = not scene.render.use_motion_blur
-        sub.prop(view_layer, "use_pass_vector")
+        if context.engine == 'BLENDER_EEVEE':
+            sub = col.column()
+            sub.active = not scene.render.use_motion_blur
+            sub.prop(view_layer, "use_pass_vector")
         col.prop(view_layer, "use_pass_grease_pencil", text="Grease Pencil")
 
 
@@ -179,15 +180,17 @@ class VIEWLAYER_PT_eevee_layer_passes_light(ViewLayerButtonsPanel, Panel):
         col.prop(view_layer, "use_pass_glossy_direct", text="Light", text_ctxt=i18n_contexts.render_layer)
         col.prop(view_layer, "use_pass_glossy_color", text="Color")
 
-        col = layout.column(heading="Volume", heading_ctxt=i18n_contexts.id_id, align=True)
-        col.prop(view_layer_eevee, "use_pass_volume_direct", text="Light", text_ctxt=i18n_contexts.render_layer)
+        if context.engine == 'BLENDER_EEVEE':
+            col = layout.column(heading="Volume", heading_ctxt=i18n_contexts.id_id, align=True)
+            col.prop(view_layer_eevee, "use_pass_volume_direct", text="Light", text_ctxt=i18n_contexts.render_layer)
 
         col = layout.column(heading="Other", align=True)
         col.prop(view_layer, "use_pass_emit", text="Emission")
         col.prop(view_layer, "use_pass_environment")
         col.prop(view_layer, "use_pass_shadow")
         col.prop(view_layer, "use_pass_ambient_occlusion", text="Ambient Occlusion")
-        col.prop(view_layer_eevee, "use_pass_transparent", text="Transparent")
+        if context.engine == 'BLENDER_EEVEE':
+            col.prop(view_layer_eevee, "use_pass_transparent", text="Transparent")
 
         col = layout.column()
         col.active = view_layer.use_pass_ambient_occlusion

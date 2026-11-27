@@ -6,21 +6,16 @@
  * \ingroup draw_engine
  */
 
-#include <cstring>
 #include <sstream>
 
-#include "BKE_lib_id.hh"
 #include "BKE_material.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 
 #include "BLI_math_bits.h"
-#include "BLI_set.hh"
 
-#include "DNA_light_types.h"
 #include "DNA_material_types.h"
 #include "DNA_node_types.h"
-#include "DNA_object_types.h"
 #include "DNA_world_types.h"
 
 #include "GPU_capabilities.hh"
@@ -47,6 +42,9 @@ enum eGooMaterialVariant : uint64_t {
   GOO_MAT_SHADOW_CURVES = 1 << 6,
   GOO_MAT_VOLUME_WORLD = 1 << 7,
   GOO_MAT_VOLUME_OBJECT = 1 << 8,
+  GOO_MAT_ALPHA_TEST = 1 << 9,
+  GOO_MAT_DISPLACE_VERTEX = 1 << 10,
+  GOO_MAT_DISPLACE_BUMP = 1 << 11,
 };
 
 namespace {
@@ -204,9 +202,16 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
       info.define("GOO_USE_SET_DEPTH");
       info.depth_write(DepthWrite::ANY);
     }
+    else if ((uuid & GOO_MAT_ALPHA_TEST) == 0) {
+      info.early_fragment_test(true);
+    }
   }
   else if (is_shadow) {
     info.additional_info(is_curves ? "goo_material_shadow_curves" : "goo_material_shadow_mesh");
+    if (GPU_material_flag_get(gpumat, GPU_MATFLAG_SET_DEPTH)) {
+      info.define("GOO_USE_SET_DEPTH");
+      info.depth_write(DepthWrite::ANY);
+    }
   }
   else {
     info.additional_info(is_curves ? "goo_material_surface_curves" : "goo_material_surface_mesh");
@@ -214,7 +219,7 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
       info.define("GOO_USE_SET_DEPTH");
       info.depth_write(DepthWrite::ANY);
     }
-    else {
+    else if ((uuid & GOO_MAT_ALPHA_TEST) == 0) {
       info.early_fragment_test(true);
     }
   }
@@ -376,13 +381,8 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
     Vector<StringRefNull> dependencies = {
         "goo_geom_types_lib.glsl",
         is_curves ? "goo_attributes_curves_lib.glsl" : "goo_attributes_mesh_lib.glsl"};
-    const bool use_vertex_displacement = !codegen.displacement.empty() &&
-                                         ELEM(GPU_material_get_material(gpumat) ?
-                                                  GPU_material_get_material(gpumat)
-                                                      ->displacement_method :
-                                                  MA_DISPLACEMENT_BUMP,
-                                              MA_DISPLACEMENT_DISPLACE,
-                                              MA_DISPLACEMENT_BOTH);
+    const bool has_vertex_disp = (uuid & GOO_MAT_DISPLACE_VERTEX) != 0;
+    const bool use_vertex_displacement = !codegen.displacement.empty() && has_vertex_disp;
     if (use_vertex_displacement) {
       dependencies.append("goo_nodetree_lib.glsl");
       dependencies.extend(codegen.displacement.dependencies);
@@ -436,7 +436,9 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
         dependencies.extend(graph.dependencies);
       }
 
-      if (!codegen.displacement.empty() && !is_world) {
+      const bool has_vertex_disp = (uuid & GOO_MAT_DISPLACE_VERTEX) != 0;
+      const bool has_bump_disp = (uuid & GOO_MAT_DISPLACE_BUMP) != 0;
+      if (!codegen.displacement.empty() && !is_world && (has_bump_disp || !has_vertex_disp)) {
         /* Bump displacement. Needed to recompute normals after displacement. */
         info.define("MAT_DISPLACEMENT_BUMP");
         frag_gen << "float3 nodetree_displacement()\n{\n";
@@ -479,23 +481,9 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
   }
 }
 
-MaterialModule::~MaterialModule()
-{
-  if (default_world_ != nullptr) {
-    BKE_id_free(nullptr, default_world_);
-  }
-}
-
 GPUMaterial *MaterialModule::world_get(World *wo, bool deferred_compilation)
 {
   if (wo == nullptr || wo->nodetree == nullptr) {
-    if (default_world_ == nullptr) {
-      default_world_ = BKE_id_new_nomain<World>("Goo default world");
-      default_world_->gpumaterial.clear_no_delete();
-    }
-    wo = default_world_;
-  }
-  if (wo->nodetree == nullptr) {
     return nullptr;
   }
 
@@ -528,6 +516,25 @@ GPUMaterial *MaterialModule::variant_get(Material *ma, uint64_t variant, bool de
 {
   Material *mat = ma ? ma : BKE_material_default_surface();
   bNodeTree *ntree = mat->nodetree ? mat->nodetree : BKE_material_default_surface()->nodetree;
+
+  const bool is_shadow = (variant & (GOO_MAT_SHADOW_MESH | GOO_MAT_SHADOW_CURVES)) != 0;
+  const bool has_alpha_test = is_shadow ? ELEM(mat->blend_shadow, MA_BS_CLIP, MA_BS_HASHED) :
+                                          ELEM(mat->blend_method, MA_BM_CLIP, MA_BM_HASHED);
+  if (has_alpha_test) {
+    variant |= GOO_MAT_ALPHA_TEST;
+  }
+  switch (mat->displacement_method) {
+    case MA_DISPLACEMENT_DISPLACE:
+      variant |= GOO_MAT_DISPLACE_VERTEX;
+      break;
+    case MA_DISPLACEMENT_BOTH:
+      variant |= GOO_MAT_DISPLACE_VERTEX | GOO_MAT_DISPLACE_BUMP;
+      break;
+    case MA_DISPLACEMENT_BUMP:
+    default:
+      variant |= GOO_MAT_DISPLACE_BUMP;
+      break;
+  }
 
   GPUMaterialFromNodeTreeResult result = GPU_material_from_nodetree(mat,
                                                                     ntree,

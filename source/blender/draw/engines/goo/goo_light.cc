@@ -202,8 +202,10 @@ PassMain::Sub &LightModule::shadow_mat_sub_get(Manager &manager,
                                          ma->light_group_shadow_bits[2],
                                          ma->light_group_shadow_bits[3]) :
                                     int4(0, 0, 0, 1);
-    const int mat_flags = (ma && ma->blend_shadow == MA_BS_CLIP) ? GOO_MAT_FLAG_ALPHA_CLIP :
-                                                                   GOO_MAT_FLAG_ALPHA_HASHED;
+    const int mat_flags = (ma && ma->blend_shadow == MA_BS_CLIP) ?
+                              GOO_MAT_FLAG_ALPHA_CLIP :
+                              ((ma && ma->blend_shadow == MA_BS_HASHED) ? GOO_MAT_FLAG_ALPHA_HASHED :
+                                                                          0);
     sub.push_constant("goo_light_groups", light_groups);
     sub.push_constant("goo_light_group_shadows", shadow_groups);
     sub.push_constant("goo_alpha_threshold", ma ? ma->alpha_threshold : 0.5f);
@@ -227,7 +229,7 @@ void LightModule::caster_slot_sync(Manager &manager,
   if (shadow_mode == MA_BS_NONE) {
     return;
   }
-  if (ELEM(shadow_mode, MA_BS_CLIP, MA_BS_HASHED) && shadow_gpumat != nullptr) {
+  if (shadow_gpumat != nullptr) {
     shadow_mat_sub_get(manager, ma, shadow_gpumat, deferred).draw(geom, handle);
     return;
   }
@@ -253,8 +255,7 @@ void LightModule::caster_curves_sync(Manager &manager,
   if (shadow_mode == MA_BS_NONE) {
     return;
   }
-  const bool use_mat_shadow = ELEM(shadow_mode, MA_BS_CLIP, MA_BS_HASHED) &&
-                              shadow_gpumat != nullptr;
+  const bool use_mat_shadow = (shadow_gpumat != nullptr);
   PassMain::Sub &parent_sub = use_mat_shadow ?
                                   shadow_mat_sub_get(manager, ma, shadow_gpumat, deferred, true) :
                                   *shadow_curves_sub_;

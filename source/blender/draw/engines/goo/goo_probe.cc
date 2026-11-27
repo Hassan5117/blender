@@ -99,6 +99,7 @@ void ProbeModule::ensure_static_textures(int env_res, int env_layers)
     GPU_texture_mipmap_mode(env_probe_tx_, true, true);
     static_probes_captured_ = false;
     probes_dirty_ = true;
+    env_probe_ptr_ = env_probe_tx_;
   }
   else {
     env_probe_tx_.ensure_mip_views();
@@ -330,10 +331,16 @@ void ProbeModule::probe_sync(const Object *ob)
         return;
       }
 
+      const float3 axis_z = math::normalize(float3(obmat.z_axis()));
+      const float3 raw_x = float3(obmat.x_axis()) - axis_z * math::dot(float3(obmat.x_axis()), axis_z);
+      const float3 axis_x = (math::length_squared(raw_x) > 1e-12f) ?
+                                math::normalize(raw_x) :
+                                math::normalize(float3(obmat.x_axis()) / len_x);
+      const float3 axis_y = math::normalize(math::cross(axis_z, axis_x));
       float4x4 ortho = float4x4::identity();
-      ortho.x_axis().xyz() = float3(obmat.x_axis()) / len_x;
-      ortho.y_axis().xyz() = float3(obmat.y_axis()) / len_y;
-      ortho.z_axis().xyz() = float3(obmat.z_axis()) / len_z;
+      ortho.x_axis().xyz() = axis_x;
+      ortho.y_axis().xyz() = axis_y;
+      ortho.z_axis().xyz() = axis_z;
       ortho.location() = obmat.location();
       bool ortho_ok = false;
       const float4x4 ortho_inv = math::invert(ortho, ortho_ok);
@@ -376,8 +383,8 @@ void ProbeModule::probe_sync(const Object *ob)
       vp.intensity = std::max(lp.intensity, 0.0f);
       vp.normal_bias = lp.grid_normal_bias;
       vp.view_bias = lp.grid_view_bias;
-      vp.clip_start = std::min(std::max(lp.clipsta, 0.02f), 0.1f);
-      vp.clip_end = std::max(lp.clipend, 20.0f);
+      vp.clip_start = std::max(lp.clipsta, 0.01f);
+      vp.clip_end = std::max(lp.clipend, vp.clip_start + 1.0f);
       volumes_.append(vp);
       break;
     }
@@ -600,8 +607,9 @@ void ProbeModule::capture_world_and_static_probes(Manager &manager,
   /* 3. Capture Irradiance Volume Probe grids into SH cells (offsets >= 1). */
   if (!volumes_.is_empty()) {
     const int vol_cube_res = 32;
-    capture_cube_tx_.ensure_cube(gpu::TextureFormat::SFLOAT_16_16_16_16, vol_cube_res, cube_usage);
-    capture_depth_tx_.ensure_2d(
+    vol_capture_cube_tx_.ensure_cube(
+        gpu::TextureFormat::SFLOAT_16_16_16_16, vol_cube_res, cube_usage);
+    vol_capture_depth_tx_.ensure_2d(
         gpu::TextureFormat::SFLOAT_32_DEPTH, int2(vol_cube_res), cube_usage);
 
     probe_buf_.capture_flags = GOO_CAPTURE_VOLUME | GOO_CAPTURE_NO_PASS_WRITE | GOO_CAPTURE_NO_SSR;
@@ -627,8 +635,8 @@ void ProbeModule::capture_world_and_static_probes(Manager &manager,
             for (int face = 0; face < 6; face++) {
               float4x4 viewmat = goo_cubeface_mat(face) * math::from_location<float4x4>(-sample_pos);
               capture_view_.sync(viewmat, winmat);
-              capture_fb_.ensure(GPU_ATTACHMENT_TEXTURE(capture_depth_tx_),
-                                 GPU_ATTACHMENT_TEXTURE_CUBEFACE(capture_cube_tx_, face));
+              capture_fb_.ensure(GPU_ATTACHMENT_TEXTURE(vol_capture_depth_tx_),
+                                 GPU_ATTACHMENT_TEXTURE_CUBEFACE(vol_capture_cube_tx_, face));
               capture_fb_.bind();
               GPU_framebuffer_clear_color_depth(capture_fb_, double4(world_clear_color), 1.0f);
 
@@ -643,7 +651,7 @@ void ProbeModule::capture_world_and_static_probes(Manager &manager,
             }
 
             const int cell_idx = vp.offset + (z * vp.res.y + y) * vp.res.x + x;
-            dispatch_cubemap_to_sh(manager, capture_cube_tx_, cell_idx, 16);
+            dispatch_cubemap_to_sh(manager, vol_capture_cube_tx_, cell_idx, 16);
           }
         }
       }
@@ -714,7 +722,12 @@ void ProbeModule::capture_planar_probes(Manager &manager,
 
     const float4x4 refl_viewmat = flip_y * camera_view.viewmat() * pp.refl_mat;
     float4x4 refl_winmat = camera_view.winmat();
-    refl_winmat[2][1] = -refl_winmat[2][1];
+    if (camera_view.is_persp()) {
+      refl_winmat[2][1] = -refl_winmat[2][1];
+    }
+    else {
+      refl_winmat[3][1] = -refl_winmat[3][1];
+    }
     capture_view_.sync(refl_viewmat, refl_winmat);
 
     GooPlanarProbeData &dst = planar_buf_[i];

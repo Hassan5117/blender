@@ -24,7 +24,6 @@ void main()
   if (valid) {
     float depth = texelFetch(depth_tx, texel, 0).r;
     float vz = (depth >= 1.0f) ? -1.0e5f : drw_depth_screen_to_view(depth);
-    float dist = max(-vz, 1e-4f);
 
     float fx_radius = goo_dof_buf.coc_params.x;
     float focus_dist = max(goo_dof_buf.coc_params.y, 1e-4f);
@@ -33,9 +32,11 @@ void main()
 
     float signed_coc = 0.0f;
     if (drw_view_is_perspective()) {
+      float dist = max(-vz, 1e-4f);
       signed_coc = fx_radius * proj_scale * (1.0f / focus_dist - 1.0f / dist);
     }
     else {
+      float dist = -vz;
       signed_coc = fx_radius * proj_scale * (dist - focus_dist);
     }
     signed_coc = clamp(signed_coc, -max_coc, max_coc);

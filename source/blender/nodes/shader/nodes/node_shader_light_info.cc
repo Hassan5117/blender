@@ -70,7 +70,7 @@ void register_node_type_sh_light_info()
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = file_ns::node_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_light_info;
-  ntype.add_ui_poll = object_eevee_shader_nodes_poll;
+  ntype.add_ui_poll = goo_shader_nodes_poll;
   ntype.gpu_fn = file_ns::node_shader_gpu_light_info;
 
   bke::node_register_type(ntype);

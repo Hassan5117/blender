@@ -93,16 +93,21 @@ void DofModule::sync(const Scene *scene,
   const float flen_m = cam->lens * 1e-3f;
   if (is_persp_) {
     aperture_radius_ = (0.5f * flen_m / fstop) *
-                       (focus_dist_ / std::max(focus_dist_ - flen_m, 1e-4f));
+                       (focus_dist_ / std::max(focus_dist_ - flen_m, std::max(flen_m * 0.1f, 1e-4f)));
   }
   else {
     aperture_radius_ = (0.5f / fstop) * 0.04f;
   }
 
   proj_scale_ = 0.5f * float(std::max(1, render_extent.x)) * std::abs(winmat[0][0]);
-  max_coc_ = (scene && scene->eevee.bokeh_max_size > 0.0f) ?
-                 std::min(scene->eevee.bokeh_max_size, 128.0f) :
-                 100.0f;
+  if (scene != nullptr && scene->eevee.bokeh_max_size <= 0.0f) {
+    max_coc_ = 0.0f;
+  }
+  else {
+    max_coc_ = (scene && scene->eevee.bokeh_max_size > 0.0f) ?
+                   std::min(scene->eevee.bokeh_max_size, 128.0f) :
+                   100.0f;
+  }
   jittered_ = (scene != nullptr) && ((scene->eevee.flag & SCE_EEVEE_DOF_JITTER) != 0);
   overblur_ = scene ? std::clamp(scene->eevee.bokeh_overblur / 100.0f, 0.0f, 1.0f) : 0.05f;
   blades_ = (cam->dof.aperture_blades >= 3) ? float(cam->dof.aperture_blades) : 0.0f;
@@ -204,7 +209,7 @@ void DofModule::render(Manager &manager,
                               aperture_radius_ *
                                   std::max(overblur_, 1.25f / std::sqrt(float(total_samples))) :
                               aperture_radius_;
-  if (fx_radius <= 1e-6f) {
+  if (fx_radius <= 1e-6f || max_coc_ <= 1e-4f) {
     free_textures();
     return;
   }

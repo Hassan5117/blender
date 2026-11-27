@@ -31,6 +31,7 @@
 #include "DNA_view3d_types.h"
 #include "DNA_world_types.h"
 
+#include "GPU_context.hh"
 #include "GPU_capabilities.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_shader.hh"
@@ -170,10 +171,16 @@ void Instance::begin_sync()
       probes.mark_dirty();
       taa_history_valid_ = false;
     }
+    else if (prev_lookdev_params_ != lookdev_params) {
+      taa_history_valid_ = false;
+    }
     world = lookdev_world_.world_get();
   }
-  else if (prev_lookdev_params_ != lookdev_params) {
+  else if (!prev_lookdev_params_.lighting_equals(lookdev_params)) {
     probes.mark_dirty();
+    taa_history_valid_ = false;
+  }
+  else if (prev_lookdev_params_ != lookdev_params) {
     taa_history_valid_ = false;
   }
   if (assign_if_different(prev_world_ptr_, static_cast<const World *>(world))) {
@@ -193,13 +200,18 @@ void Instance::begin_sync()
   GPUMaterial *world_mat = use_sky_ ? materials.world_get(world, deferred_compile) : nullptr;
   has_world_shader_ = (world_mat != nullptr);
 
+  const float view_clip_end =
+      (draw_ctx->v3d && (!draw_ctx->rv3d || draw_ctx->rv3d->persp != RV3D_CAMOB)) ?
+          draw_ctx->v3d->clip_end :
+          100.0f;
   render_passes.init(draw_ctx->scene,
                      vl,
                      draw_ctx->v3d,
                      is_image_render_,
                      world_color_,
                      has_world_shader_,
-                     use_sky_);
+                     use_sky_,
+                     view_clip_end);
   lights.begin_sync(
       draw_ctx->scene, world_color_, render_passes.ao_pass_enabled() ? render_passes.ao_distance() : 0.0f);
   probes.begin_sync(draw_ctx->scene, lookdev_params, has_world_shader_, use_sky_);
@@ -296,7 +308,8 @@ void Instance::begin_sync()
       pass.draw_procedural(GPU_PRIM_TRIS, 1, 3);
     };
     init_world_pass(world_ps_, DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL, false);
-    init_world_pass(world_env_only_ps_, DRW_STATE_DEPTH_LESS_EQUAL, false);
+    init_world_pass(
+        world_env_only_ps_, DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL, false);
     init_world_pass(world_capture_ps_, DRW_STATE_WRITE_COLOR | DRW_STATE_DEPTH_LESS_EQUAL, true);
   }
 
@@ -533,14 +546,13 @@ void Instance::sync_curves_object(ObjectRef &ob_ref,
   }
   Material *mat_override = draw_ctx->view_layer ? draw_ctx->view_layer->mat_override : nullptr;
   Material *ma = mat_override ? mat_override : BKE_object_material_get_eval(ob, mat_nr);
-
-  render_passes.sync_object(ob, handle);
+  const bool hide_camera = (ob->visibility_flag & OB_HIDE_CAMERA) != 0;
 
   GPUMaterial *surf_gpumat = materials.curves_surface_get(ma, deferred_compile);
   if (surf_gpumat == nullptr) {
     return;
   }
-  if (GPU_material_flag_get(surf_gpumat, GPU_MATFLAG_SUBSURFACE)) {
+  if (GPU_material_flag_get(surf_gpumat, GPU_MATFLAG_SUBSURFACE) && !hide_camera) {
     sss.mark_material_uses_sss();
   }
 
@@ -552,27 +564,48 @@ void Instance::sync_curves_object(ObjectRef &ob_ref,
     return curves_sub_pass_setup(sub, draw_ctx->scene, ob, unused_err, mat_setup);
   };
 
-  if (cast_shadows) {
-    GPUMaterial *shadow_gpumat = nullptr;
-    if (ma && ELEM(ma->blend_shadow, MA_BS_CLIP, MA_BS_HASHED)) {
-      shadow_gpumat = materials.curves_shadow_get(ma, deferred_compile);
-    }
+  if (cast_shadows && (!ma || ma->blend_shadow != MA_BS_NONE)) {
+    const bool needs_mat_shadow =
+        (ma && ELEM(ma->blend_shadow, MA_BS_CLIP, MA_BS_HASHED)) ||
+        GPU_material_flag_get(surf_gpumat, GPU_MATFLAG_SET_DEPTH) ||
+        (GPU_material_has_displacement_output(surf_gpumat) &&
+         (!ma || ma->displacement_method != MA_DISPLACEMENT_BUMP));
+    GPUMaterial *shadow_gpumat = needs_mat_shadow ?
+                                     materials.curves_shadow_get(ma, deferred_compile) :
+                                     nullptr;
     lights.caster_curves_sync(
         manager, draw_ctx->scene, ob_ref, psys, md, ma, shadow_gpumat, handle, deferred_compile);
   }
+  if (hide_camera) {
+    return;
+  }
+
+  render_passes.sync_object(ob, handle);
 
   const bool is_refract = GPU_material_flag_get(surf_gpumat, GPU_MATFLAG_REFRACT);
   if (ma && ma->blend_method == MA_BM_BLEND) {
     const float sort_z = math::transform_point(View::default_get().viewmat(),
-                                               ob->object_to_world().location())
+                                               ob_ref.object_to_world(0).location())
                              .z;
     const bool hide_backface = (ma->blend_flag & MA_BL_HIDE_BACKFACE) != 0;
     if (hide_backface) {
       PassMain::Sub &pre_sub = blend_ps_.sub("BlendCurvesPrepass", sort_z);
       pre_sub.state_set(DRW_STATE_WRITE_DEPTH | DRW_STATE_DEPTH_LESS_EQUAL, 1);
-      pre_sub.shader_set(ShaderModule::get().shadow_curves.get());
-      probes.bind_ubo(pre_sub);
-      gpu::Batch *pre_geom = setup_batch(pre_sub, nullptr);
+      const bool needs_mat_blend_pre =
+          GPU_material_flag_get(surf_gpumat, GPU_MATFLAG_SET_DEPTH) ||
+          (GPU_material_has_displacement_output(surf_gpumat) &&
+           ma->displacement_method != MA_DISPLACEMENT_BUMP);
+      GPUMaterial *pre_gpumat = needs_mat_blend_pre ?
+                                    materials.curves_prepass_get(ma, deferred_compile) :
+                                    nullptr;
+      if (pre_gpumat != nullptr) {
+        configure_material_sub(pre_sub, manager, pre_gpumat, ma, false, true, true, true);
+      }
+      else {
+        pre_sub.shader_set(ShaderModule::get().shadow_curves.get());
+        probes.bind_ubo(pre_sub);
+      }
+      gpu::Batch *pre_geom = setup_batch(pre_sub, pre_gpumat);
       if (pre_geom != nullptr) {
         pre_sub.draw(pre_geom, handle);
       }
@@ -694,9 +727,17 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
   if (ob->type != OB_MESH || !use_solid_) {
     return;
   }
+  if (!is_image_render_ && !is_viewport_image_render_ && draw_ctx->v3d != nullptr &&
+      draw_ctx->v3d->shading.type == OB_MATERIAL && ob->dt < OB_SOLID)
+  {
+    return;
+  }
 
   ResourceHandleRange handle = manager.unique_handle(ob_ref);
-  render_passes.sync_object(ob, handle);
+  const bool hide_camera = (ob->visibility_flag & OB_HIDE_CAMERA) != 0;
+  if (!hide_camera) {
+    render_passes.sync_object(ob, handle);
+  }
 
   const bool cast_shadows = (ob->visibility_flag & OB_HIDE_SHADOW) == 0 &&
                             lights.shadows_enabled();
@@ -717,7 +758,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
     Span<gpu::Batch *> geoms = DRW_cache_mesh_surface_shaded_get(
         ob, Span<const GPUMaterial *>(const_cast<const GPUMaterial **>(gpumats.data()), mat_count));
     const float sort_z = math::transform_point(View::default_get().viewmat(),
-                                               ob->object_to_world().location())
+                                               ob_ref.object_to_world(0).location())
                              .z;
 
     for (int i : geoms.index_range()) {
@@ -726,7 +767,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
       }
       Material *ma = mat_override ? mat_override : BKE_object_material_get_eval(ob, i + 1);
       GPUMaterial *gpumat = gpumats[i];
-      if (GPU_material_has_volume_output(gpumat)) {
+      if (!hide_camera && GPU_material_has_volume_output(gpumat)) {
         GPUMaterial *vol_gpumat = materials.object_volume_get(ma, deferred_compile);
         if (vol_gpumat != nullptr) {
           volume.object_sync(manager, probes, ob, handle, geoms[i], vol_gpumat, deferred_compile);
@@ -735,19 +776,27 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
       if (!GPU_material_has_surface_output(gpumat)) {
         continue;
       }
-      if (GPU_material_flag_get(gpumat, GPU_MATFLAG_SUBSURFACE)) {
+      if (!hide_camera && GPU_material_flag_get(gpumat, GPU_MATFLAG_SUBSURFACE)) {
         sss.mark_material_uses_sss();
       }
       const bool is_refract = GPU_material_flag_get(gpumat, GPU_MATFLAG_REFRACT);
       const bool cull_back = ma && (ma->blend_flag & MA_BL_CULL_BACKFACE) != 0;
 
-      if (cast_shadows) {
-        GPUMaterial *shadow_gpumat = nullptr;
-        if (ma && ELEM(ma->blend_shadow, MA_BS_CLIP, MA_BS_HASHED)) {
-          shadow_gpumat = materials.shadow_get(ma, deferred_compile);
-        }
+      if (cast_shadows && (!ma || ma->blend_shadow != MA_BS_NONE)) {
+        const bool needs_mat_shadow =
+            (ma && ELEM(ma->blend_shadow, MA_BS_CLIP, MA_BS_HASHED)) ||
+            GPU_material_flag_get(gpumat, GPU_MATFLAG_SET_DEPTH) ||
+            (GPU_material_has_displacement_output(gpumat) &&
+             (!ma || ma->displacement_method != MA_DISPLACEMENT_BUMP));
+        GPUMaterial *shadow_gpumat = needs_mat_shadow ?
+                                         materials.shadow_get(ma, deferred_compile) :
+                                         nullptr;
         lights.caster_slot_sync(
             manager, geoms[i], ma, shadow_gpumat, handle, deferred_compile);
+      }
+
+      if (hide_camera) {
+        continue;
       }
 
       if (ma && ma->blend_method == MA_BM_BLEND) {
@@ -759,8 +808,20 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
             pre_state |= DRW_STATE_CULL_BACK;
           }
           pre_sub.state_set(pre_state, 1);
-          pre_sub.shader_set(ShaderModule::get().shadow_mesh.get());
-          probes.bind_ubo(pre_sub);
+          const bool needs_mat_blend_pre =
+              GPU_material_flag_get(gpumat, GPU_MATFLAG_SET_DEPTH) ||
+              (GPU_material_has_displacement_output(gpumat) &&
+               ma->displacement_method != MA_DISPLACEMENT_BUMP);
+          GPUMaterial *pre_gpumat = needs_mat_blend_pre ?
+                                        materials.prepass_get(ma, deferred_compile) :
+                                        nullptr;
+          if (pre_gpumat != nullptr) {
+            configure_material_sub(pre_sub, manager, pre_gpumat, ma, false, true, true, false);
+          }
+          else {
+            pre_sub.shader_set(ShaderModule::get().shadow_mesh.get());
+            probes.bind_ubo(pre_sub);
+          }
           pre_sub.draw(geoms[i], handle);
         }
 
@@ -816,8 +877,11 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
     return;
   }
   const Material *ma = mat_override ? mat_override : BKE_object_material_get_eval(ob, 1);
-  if (cast_shadows) {
+  if (cast_shadows && (!ma || ma->blend_shadow != MA_BS_NONE)) {
     lights.caster_slot_sync(manager, geom, ma, nullptr, handle, deferred_compile);
+  }
+  if (hide_camera) {
+    return;
   }
   const bool cull_back = ma && (ma->blend_flag & MA_BL_CULL_BACKFACE) != 0;
   (cull_back ? prepass_cull_sub_ : prepass_nocull_sub_)->draw(geom, handle);
@@ -909,7 +973,14 @@ void Instance::render_single_sample(Manager &manager,
       manager.submit(world_ps_, sample_view);
     }
     else if (render_passes.world_pass_needed()) {
+      world_env_dummy_tx_.acquire_2d(render_extent_,
+                                     gpu::TextureFormat::SFLOAT_16_16_16_16,
+                                     GPU_TEXTURE_USAGE_ATTACHMENT);
+      world_env_fb_.ensure(GPU_ATTACHMENT_TEXTURE(dst_depth),
+                           GPU_ATTACHMENT_TEXTURE(world_env_dummy_tx_));
+      world_env_fb_.bind();
       manager.submit(world_env_only_ps_, sample_view);
+      world_env_dummy_tx_.release();
     }
   }
 
@@ -974,12 +1045,14 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
   const bool gtao_active = lights.gtao_pass_needed();
   const bool need_scene_color = ssr_active || has_refract_draws_ || has_blend_refract_draws_;
 
+  Object *v3d_cam = (draw_ctx->v3d && draw_ctx->rv3d && draw_ctx->rv3d->persp == RV3D_CAMOB) ?
+                       draw_ctx->v3d->camera :
+                       nullptr;
   const Object *cam_ob = camera_ob_ ?
                              camera_ob_ :
-                             ((draw_ctx->v3d && draw_ctx->rv3d &&
-                               draw_ctx->rv3d->persp == RV3D_CAMOB) ?
-                                  draw_ctx->v3d->camera :
-                                  nullptr);
+                             ((v3d_cam && draw_ctx->depsgraph) ?
+                                  DEG_get_evaluated(draw_ctx->depsgraph, v3d_cam) :
+                                  v3d_cam);
   dof.sync(scene, cam_ob, render_extent_, base_overscan_winmat);
 
   prepass_depth_tx_.acquire_2d(render_extent_,
@@ -1028,6 +1101,7 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
 
   bool has_taa_accum = false;
   gpu::Texture *resolved_tx = sample_color_tx_;
+  gpu::Texture *crop_depth_src = nullptr;
 
   if (is_image_render_ || is_viewport_image_render_) {
     prepass_depth_ptr_ = dummy_depth_tx_;
@@ -1068,15 +1142,26 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
     total_samples = std::max(1, total_samples);
 
     if (total_samples == 1) {
+      const float2 jitter = (sample_step_offset_ > 0) ?
+                                sampling_.pixel_jitter_get(sample_step_offset_, filter_size) :
+                                float2(0.0f);
+      const float4x4 sample_winmat = Sampling::jittered_winmat(
+          base_overscan_winmat, render_extent_, jitter);
       const float4x4 prev_persmat = motion_blur.enabled() ?
-                                        (overscan_winmat(motion_blur.prev_winmat()) *
+                                        (Sampling::jittered_winmat(
+                                             overscan_winmat(motion_blur.prev_winmat()),
+                                             render_extent_,
+                                             jitter) *
                                          motion_blur.prev_viewmat()) :
                                         base_persmat;
       const float4x4 next_persmat = motion_blur.enabled() ?
-                                        (overscan_winmat(motion_blur.next_winmat()) *
+                                        (Sampling::jittered_winmat(
+                                             overscan_winmat(motion_blur.next_winmat()),
+                                             render_extent_,
+                                             jitter) *
                                          motion_blur.next_viewmat()) :
                                         base_persmat;
-      sample_view_.sync(base_viewmat, base_overscan_winmat);
+      sample_view_.sync(base_viewmat, sample_winmat);
       render_single_sample(manager,
                            sample_view_,
                            sample_color_tx_,
@@ -1091,6 +1176,7 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
       render_passes.accumulate_sample(
           manager, sample_view_, sample_depth_tx_, 0, 1, overscan_px_);
       resolved_tx = sample_color_tx_;
+      GPU_flush();
     }
     else {
       taa_accum_tx_.acquire_2d(render_extent_,
@@ -1105,6 +1191,9 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
       unf_sample_tx_ = sample_color_tx_;
 
       for (int s = 0; s < total_samples; s++) {
+        if (render_engine_ != nullptr && RE_engine_test_break(render_engine_)) {
+          break;
+        }
         const int eff_idx = sample_step_offset_ + s;
         const float2 jitter = sampling_.pixel_jitter_get(eff_idx, filter_size);
         float4x4 sample_viewmat = base_viewmat;
@@ -1144,6 +1233,7 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
         manager.submit(taa_accum_ps_, sample_view_);
         render_passes.accumulate_sample(
             manager, sample_view_, sample_depth_tx_, s, total_samples, overscan_px_);
+        GPU_flush();
       }
       resolved_tx = taa_accum_tx_;
     }
@@ -1155,6 +1245,12 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
       scene_updated = true;
     }
     prev_queued_count_ = materials.queued_count;
+
+    const int vp_pass = draw_ctx->v3d ? int(draw_ctx->v3d->shading.render_pass) : 0;
+    if (assign_if_different(prev_viewport_render_pass_, vp_pass)) {
+      scene_updated = true;
+      taa_history_valid_ = false;
+    }
 
     if (prev_render_extent_ != render_extent_ || prev_film_transparent_ != film_transparent_ ||
         prev_gtao_params_ != lights.gtao_params())
@@ -1207,6 +1303,7 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
       taa_sample_index_ = 0;
       taa_history_tx_[0].free();
       taa_history_tx_[1].free();
+      taa_history_depth_tx_.free();
     }
     else {
       for (int h = 0; h < 2; h++) {
@@ -1218,6 +1315,13 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
           taa_history_valid_ = false;
         }
       }
+      if (taa_history_depth_tx_.ensure_2d(
+              gpu::TextureFormat::SFLOAT_32_DEPTH,
+              render_extent_,
+              GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT))
+      {
+        taa_history_valid_ = false;
+      }
 
       if (scene_updated || !taa_history_valid_ || is_playback) {
         taa_sample_index_ = 0;
@@ -1226,64 +1330,81 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
         taa_sample_index_ = 0;
       }
 
-      const float2 jitter = sampling_.pixel_jitter_get(taa_sample_index_, filter_size);
-      const int dof_total = (target_samples > 0) ? target_samples : 16;
-      float4x4 vp_viewmat = base_viewmat;
-      float4x4 vp_winmat = Sampling::jittered_winmat(base_overscan_winmat, render_extent_, jitter);
-      dof.jitter_camera(taa_sample_index_, dof_total, vp_viewmat, vp_winmat);
-      sample_view_.sync(vp_viewmat, vp_winmat);
-      render_single_sample(manager,
-                           sample_view_,
-                           sample_color_tx_,
-                           sample_depth_tx_,
-                           taa_sample_index_,
-                           dof_total,
-                           base_persmat,
-                           base_persmat,
-                           gtao_active,
-                           ssr_active,
-                           need_scene_color);
-      render_passes.accumulate_sample(
-          manager, sample_view_, sample_depth_tx_, 0, 1, overscan_px_);
-
-      const bool use_reproj = view_changed && !scene_updated && taa_history_valid_ &&
-                              scene != nullptr &&
-                              (scene->eevee.flag & SCE_EEVEE_TAA_REPROJECTION) != 0;
-      if (use_reproj) {
-        const int next_idx = 1 - taa_history_idx_;
-        unf_sample_tx_ = sample_color_tx_;
-        unf_history_tx_ = taa_history_tx_[taa_history_idx_];
-        unf_depth_tx_ = prepass_depth_tx_;
-        unf_prev_persmat_ = prev_persmat_;
-        taa_accum_fb_.ensure(GPU_ATTACHMENT_NONE,
-                             GPU_ATTACHMENT_TEXTURE(taa_history_tx_[next_idx]));
-        taa_accum_fb_.bind();
-        manager.submit(taa_reproject_ps_, sample_view_);
-        taa_history_idx_ = next_idx;
-        taa_sample_index_ = 1;
-      }
-      else if (taa_sample_index_ == 0) {
-        GPU_texture_copy(taa_history_tx_[taa_history_idx_], sample_color_tx_);
-        taa_sample_index_ = 1;
+      const bool converged = !scene_updated && !view_changed && taa_history_valid_ &&
+                             !is_playback && target_samples > 0 &&
+                             taa_sample_index_ >= target_samples;
+      if (converged) {
+        resolved_tx = taa_history_tx_[taa_history_idx_];
+        crop_depth_src = taa_history_depth_tx_;
       }
       else {
-        const int next_idx = 1 - taa_history_idx_;
-        unf_sample_tx_ = sample_color_tx_;
-        unf_history_tx_ = taa_history_tx_[taa_history_idx_];
-        unf_blend_alpha_ = 1.0f / float(taa_sample_index_ + 1);
-        taa_accum_fb_.ensure(GPU_ATTACHMENT_NONE,
-                             GPU_ATTACHMENT_TEXTURE(taa_history_tx_[next_idx]));
-        taa_accum_fb_.bind();
-        manager.submit(taa_blend_ps_, sample_view_);
-        taa_history_idx_ = next_idx;
-        taa_sample_index_++;
-      }
+        const float2 jitter = sampling_.pixel_jitter_get(taa_sample_index_, filter_size);
+        const int dof_total = (target_samples > 0) ? target_samples : 16;
+        float4x4 vp_viewmat = base_viewmat;
+        float4x4 vp_winmat = Sampling::jittered_winmat(
+            base_overscan_winmat, render_extent_, jitter);
+        dof.jitter_camera(taa_sample_index_, dof_total, vp_viewmat, vp_winmat);
+        sample_view_.sync(vp_viewmat, vp_winmat);
+        render_single_sample(manager,
+                             sample_view_,
+                             sample_color_tx_,
+                             sample_depth_tx_,
+                             taa_sample_index_,
+                             dof_total,
+                             base_persmat,
+                             base_persmat,
+                             gtao_active,
+                             ssr_active,
+                             need_scene_color);
+        GPU_texture_copy(taa_history_depth_tx_, sample_depth_tx_);
 
-      taa_history_valid_ = true;
-      resolved_tx = taa_history_tx_[taa_history_idx_];
+        const bool use_reproj = view_changed && !scene_updated && taa_history_valid_ &&
+                                scene != nullptr &&
+                                (scene->eevee.flag & SCE_EEVEE_TAA_REPROJECTION) != 0;
+        render_passes.accumulate_sample(manager,
+                                        sample_view_,
+                                        sample_depth_tx_,
+                                        use_reproj ? 0 : taa_sample_index_,
+                                        1,
+                                        overscan_px_,
+                                        !use_reproj);
 
-      if ((target_samples == 0 || taa_sample_index_ < target_samples) && !is_playback) {
-        DRW_viewport_request_redraw();
+        if (use_reproj) {
+          const int next_idx = 1 - taa_history_idx_;
+          unf_sample_tx_ = sample_color_tx_;
+          unf_history_tx_ = taa_history_tx_[taa_history_idx_];
+          unf_depth_tx_ = sample_depth_tx_;
+          unf_prev_persmat_ = prev_persmat_;
+          taa_accum_fb_.ensure(GPU_ATTACHMENT_NONE,
+                               GPU_ATTACHMENT_TEXTURE(taa_history_tx_[next_idx]));
+          taa_accum_fb_.bind();
+          manager.submit(taa_reproject_ps_, sample_view_);
+          taa_history_idx_ = next_idx;
+          taa_sample_index_ = 1;
+        }
+        else if (taa_sample_index_ == 0) {
+          GPU_texture_copy(taa_history_tx_[taa_history_idx_], sample_color_tx_);
+          taa_sample_index_ = 1;
+        }
+        else {
+          const int next_idx = 1 - taa_history_idx_;
+          unf_sample_tx_ = sample_color_tx_;
+          unf_history_tx_ = taa_history_tx_[taa_history_idx_];
+          unf_blend_alpha_ = 1.0f / float(taa_sample_index_ + 1);
+          taa_accum_fb_.ensure(GPU_ATTACHMENT_NONE,
+                               GPU_ATTACHMENT_TEXTURE(taa_history_tx_[next_idx]));
+          taa_accum_fb_.bind();
+          manager.submit(taa_blend_ps_, sample_view_);
+          taa_history_idx_ = next_idx;
+          taa_sample_index_++;
+        }
+
+        taa_history_valid_ = true;
+        resolved_tx = taa_history_tx_[taa_history_idx_];
+
+        if ((target_samples == 0 || taa_sample_index_ < target_samples) && !is_playback) {
+          DRW_viewport_request_redraw();
+        }
       }
     }
 
@@ -1320,7 +1441,7 @@ void Instance::draw_to(Manager &manager, View &view, gpu::Texture *color, gpu::T
   }
 
   if (depth != nullptr) {
-    unf_depth_tx_ = sample_depth_tx_;
+    unf_depth_tx_ = crop_depth_src ? crop_depth_src : sample_depth_tx_.gpu_texture();
     output_depth_fb_.ensure(GPU_ATTACHMENT_TEXTURE(depth));
     output_depth_fb_.bind();
     manager.submit(film_crop_depth_ps_, view);

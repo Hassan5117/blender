@@ -102,19 +102,23 @@ class DATA_PT_lightprobe_eevee(DataButtonsPanel, Panel):
 
             col.prop(probe, "intensity")
 
+            if context.engine == 'GOO_ENGINE':
+                col.prop(probe, "falloff")
+
             col.separator()
 
             sub = col.column(align=True)
             sub.prop(probe, "normal_bias")
             sub.prop(probe, "view_bias")
-            sub.prop(probe, "facing_bias")
+            if context.engine == 'BLENDER_EEVEE':
+                sub.prop(probe, "facing_bias")
 
-            col.separator()
+                col.separator()
 
-            col.prop(probe, "validity_threshold")
-            sub = col.column(align=True)
-            sub.prop(probe, "dilation_threshold")
-            sub.prop(probe, "dilation_radius", text="Radius")
+                col.prop(probe, "validity_threshold")
+                sub = col.column(align=True)
+                sub.prop(probe, "dilation_threshold")
+                sub.prop(probe, "dilation_radius", text="Radius")
 
             col.separator()
 

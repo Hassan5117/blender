@@ -32,6 +32,7 @@
 namespace blender {
 struct ModifierData;
 struct ParticleSystem;
+struct RenderEngine;
 struct RenderLayer;
 struct RenderResult;
 struct ViewLayer;
@@ -102,6 +103,7 @@ class Instance : public DrawEngine {
   MotionBlurModule motion_blur;
   VolumeModule volume;
   const Object *camera_ob_ = nullptr;
+  RenderEngine *render_engine_ = nullptr;
   int sample_override_ = 0;
   int sample_step_offset_ = 0;
   /** Render passes, Shader AOVs, and Cryptomatte. */
@@ -127,6 +129,7 @@ class Instance : public DrawEngine {
   TextureFromPool sample_depth_tx_ = {"goo.sample_depth"};
   TextureFromPool taa_accum_tx_ = {"goo.taa_accum"};
   TextureFromPool bloom_out_tx_ = {"goo.bloom_out"};
+  TextureFromPool world_env_dummy_tx_ = {"goo.world_env_dummy"};
   Texture dummy_depth_tx_ = {"goo.dummy_depth"};
   Texture dummy_color_tx_ = {"goo.dummy_color"};
   Texture dummy_horizon_tx_ = {"goo.dummy_horizon"};
@@ -136,11 +139,13 @@ class Instance : public DrawEngine {
 
   /** Persistent viewport TAA history ping-pong buffers & camera tracking. */
   Texture taa_history_tx_[2] = {{"goo.taa_hist_0"}, {"goo.taa_hist_1"}};
+  Texture taa_history_depth_tx_ = {"goo.taa_hist_depth"};
   int taa_history_idx_ = 0;
   int taa_sample_index_ = 0;
   bool taa_history_valid_ = false;
   uint64_t depsgraph_last_update_ = 0;
   int prev_queued_count_ = 0;
+  int prev_viewport_render_pass_ = 0;
   float4x4 prev_viewmat_ = float4x4::identity();
   float4x4 prev_winmat_ = float4x4::identity();
   float4x4 prev_persmat_ = float4x4::identity();
@@ -151,6 +156,7 @@ class Instance : public DrawEngine {
   Framebuffer prepass_fb_ = {"goo.prepass_fb"};
   Framebuffer gtao_fb_ = {"goo.gtao_fb"};
   Framebuffer main_fb_ = {"goo.main"};
+  Framebuffer world_env_fb_ = {"goo.world_env_fb"};
   Framebuffer taa_accum_fb_ = {"goo.taa_accum_fb"};
   Framebuffer bloom_out_fb_ = {"goo.bloom_out_fb"};
   Framebuffer output_fb_ = {"goo.output"};
@@ -191,6 +197,11 @@ class Instance : public DrawEngine {
   void set_camera_object(const Object *ob)
   {
     camera_ob_ = ob;
+  }
+
+  void set_render_engine(RenderEngine *engine)
+  {
+    render_engine_ = engine;
   }
 
   void set_sample_override(int samples, int step_offset)

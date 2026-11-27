@@ -20,9 +20,14 @@ void main()
   g_data.Ni = g_data.N;
   g_data.P = -g_data.N;
   g_data.is_strand = false;
+  g_data.curve_T = float3(0.0f);
+  g_data.curve_B = float3(0.0f);
+  g_data.curve_N = float3(0.0f);
   g_data.hair_diameter = 0.0f;
   g_data.hair_strand_id = 0;
-  g_data.ray_type = ((goo_probe_buf.capture_flags & GOO_CAPTURE_WORLD) != 0) ? uchar(1) : uchar(0);
+  g_data.ray_type = ((goo_probe_buf.capture_flags & GOO_CAPTURE_WORLD) != 0) ?
+                        uchar(RAY_TYPE_GLOSSY) :
+                        uchar(RAY_TYPE_CAMERA);
   g_data.ray_depth = 0.0f;
   g_data.ray_length = 0.0f;
   g_data.barycentric_coords = float2(0.0f);
@@ -37,9 +42,7 @@ void main()
   float3 world_rad = g_goo_radiance;
   float world_alpha = 1.0f;
 #ifdef GOO_INDIRECT_READ
-  if ((goo_probe_buf.capture_flags & GOO_CAPTURE_WORLD) == 0 &&
-      goo_probe_buf.lookdev_params.z > 0.5f)
-  {
+  if (goo_probe_buf.capture_flags == 0 && goo_probe_buf.lookdev_params.z > 0.5f) {
     if (goo_probe_buf.lookdev_params.y > 0.01f && goo_probe_buf.lookdev_params.w > 0.5f) {
       world_rad = goo_sample_env_probe(0, g_data.P, goo_probe_buf.lookdev_params.y);
     }

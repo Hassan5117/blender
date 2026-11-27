@@ -68,7 +68,7 @@ void oklab_valtorgb_opti_linear(
 void oklab_valtorgb_opti_constant(
     float fac, float edge, float4 color1, float4 color2, float4 &outcol, float &outalpha)
 {
-  outcol = (fac > edge) ? color2 : color1;
+  outcol = (fac >= edge) ? color2 : color1;
   outalpha = outcol.a;
 }
 

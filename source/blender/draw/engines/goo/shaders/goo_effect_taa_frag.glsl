@@ -83,6 +83,7 @@ void main()
 
   float4 color_history = goo_safe_color(textureLod(history_tx, uv_history, 0.0f));
   color_history.rgb = goo_clip_to_aabb(color_history.rgb, min_col.rgb, max_col.rgb);
+  color_history.a = clamp(color_history.a, min_col.a, max_col.a);
 
   float lum0 = dot(c11.rgb, float3(0.3333333f));
   float lum1 = dot(color_history.rgb, float3(0.3333333f));
@@ -93,6 +94,5 @@ void main()
   float4 blended = mix(color_history, c11, alpha);
   bool out_of_view = any(greaterThanEqual(abs(uv_history - 0.5f), float2(0.5f)));
   out_color = goo_safe_color(out_of_view ? c11 : blended);
-  out_color.a = c11.a;
 #endif
 }

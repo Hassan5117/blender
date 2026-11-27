@@ -57,13 +57,13 @@ const std::array<float, Sampling::FILTER_CDF_TABLE_SIZE> &Sampling::inverted_cdf
       const float x = float(u) / float(FILTER_CDF_TABLE_SIZE - 1);
       for (int i = 0; i < FILTER_CDF_TABLE_SIZE; i++) {
         if (cdf[i] >= x) {
-          if (i >= FILTER_CDF_TABLE_SIZE - 1) {
-            inv[u] = 0.5f;
+          if (i == 0) {
+            inv[u] = -0.5f;
           }
           else {
-            const float denom = cdf[i + 1] - cdf[i];
-            const float t = (denom > 1e-8f) ? ((x - cdf[i]) / denom) : 0.0f;
-            const float norm = (float(i) + std::clamp(t, 0.0f, 1.0f)) /
+            const float denom = cdf[i] - cdf[i - 1];
+            const float t = (denom > 1e-8f) ? ((x - cdf[i - 1]) / denom) : 0.0f;
+            const float norm = (float(i - 1) + std::clamp(t, 0.0f, 1.0f)) /
                                float(FILTER_CDF_TABLE_SIZE - 1);
             inv[u] = norm - 0.5f;
           }
@@ -113,7 +113,14 @@ float4x4 Sampling::jittered_winmat(const float4x4 &base_winmat,
       render_extent.y > 0)
   {
     const float2 jitter_ndc = (pixel_jitter / float2(render_extent)) * 2.0f;
-    window_translate_m4(winmat.ptr(), winmat.ptr(), jitter_ndc.x, jitter_ndc.y);
+    if (winmat[3][3] == 0.0f) {
+      winmat[2][0] -= jitter_ndc.x;
+      winmat[2][1] -= jitter_ndc.y;
+    }
+    else {
+      winmat[3][0] += jitter_ndc.x;
+      winmat[3][1] += jitter_ndc.y;
+    }
   }
   return winmat;
 }
@@ -126,11 +133,18 @@ void Sampling::cdf_from_curvemapping(const CurveMapping &curve, Vector<float> &c
     const float x = float(u + 1) / float(cdf.size() - 1);
     cdf[u + 1] = cdf[u] + std::max(0.0f, BKE_curvemapping_evaluateF(&curve, 0, x));
   }
-  const float total = std::max(cdf.last(), 1e-6f);
-  for (float &v : cdf) {
-    v /= total;
+  const float total = cdf.last();
+  if (total <= 1e-6f) {
+    for (int u : cdf.index_range()) {
+      cdf[u] = float(u) / float(cdf.size() - 1);
+    }
   }
-  cdf.last() = 1.0f;
+  else {
+    for (float &v : cdf) {
+      v /= total;
+    }
+    cdf.last() = 1.0f;
+  }
 }
 
 void Sampling::cdf_invert(const Vector<float> &cdf, Vector<float> &inverted_cdf)

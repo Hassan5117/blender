@@ -26,6 +26,7 @@
 #include "DNA_layer_types.h"
 #include "DNA_scene_types.h"
 
+#include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_texture.hh"
 
@@ -178,6 +179,18 @@ static void render_update_passes(RenderEngine *engine, Scene *scene, ViewLayer *
   RenderPassModule::update_passes(engine, scene, view_layer);
 }
 
+struct RenderTimeRestoreGuard {
+  RenderEngine *eng;
+  Depsgraph *depsgraph;
+  int initial_frame;
+  float initial_subframe;
+  ~RenderTimeRestoreGuard()
+  {
+    DRW_render_set_time(eng, depsgraph, initial_frame, initial_subframe);
+    RE_engine_frame_set(eng, initial_frame, initial_subframe);
+  }
+};
+
 static void render(RenderEngine *engine, Depsgraph *depsgraph)
 {
   Instance *instance = nullptr;
@@ -216,6 +229,7 @@ static void render(RenderEngine *engine, Depsgraph *depsgraph)
       delete instance;
       instance = new Instance();
       instance->set_camera_object(camera_ob);
+      instance->set_render_engine(eng);
       instance->init();
 
       draw::Manager &manager = *DRW_manager_get();
@@ -315,15 +329,21 @@ static void render(RenderEngine *engine, Depsgraph *depsgraph)
     const size_t float_count = size_t(w) * size_t(h) * 4;
     Vector<float> accum(rp ? float_count : 0, 0.0f);
     Vector<float> step_buf(rp ? float_count : 0, 0.0f);
-    const float inv_steps = 1.0f / float(steps);
     const int mid_step = steps / 2;
+    int rendered_steps = 0;
+
+    RenderTimeRestoreGuard time_guard{eng, depsgraph, initial_frame, initial_subframe};
 
     MotionBlurModule::StepData carried_step = capture_step(time_steps[0]);
 
     delete instance;
     instance = new Instance();
+    instance->set_render_engine(eng);
 
     for (int step_idx = 0; step_idx < steps; step_idx++) {
+      if (RE_engine_test_break(eng)) {
+        break;
+      }
       MotionBlurModule::StepData next_step = capture_step(time_steps[step_idx * 2 + 2]);
       MotionBlurModule::StepData next_copy;
       next_copy.viewmat = next_step.viewmat;
@@ -365,6 +385,7 @@ static void render(RenderEngine *engine, Depsgraph *depsgraph)
       DefaultTextureList *dtxl = draw_ctx->viewport_texture_list_get();
       DefaultFramebufferList *dfbl = draw_ctx->viewport_framebuffer_list_get();
       instance->draw_to(manager, draw::View::default_get(), dtxl->color, dtxl->depth);
+      GPU_flush();
       DRW_submission_end();
 
       if (rp) {
@@ -379,22 +400,27 @@ static void render(RenderEngine *engine, Depsgraph *depsgraph)
                                    GPU_DATA_FLOAT,
                                    step_buf.data());
         for (size_t i = 0; i < float_count; i++) {
-          accum[i] += step_buf[i] * inv_steps;
+          accum[i] += step_buf[i];
         }
       }
-      if (step_idx == mid_step) {
+      rendered_steps++;
+      if (step_idx == mid_step || step_idx == 0) {
         instance->read_render_passes(layer, draw_ctx->view_layer, viewname, rect);
+        if (step_idx == mid_step) {
+          instance->render_passes.freeze_cryptomatte_metadata();
+        }
       }
 
       carried_step = std::move(next_copy);
     }
 
-    if (rp && rp->ibuf && rp->ibuf->float_data_for_write()) {
+    if (rp && rp->ibuf && rp->ibuf->float_data_for_write() && rendered_steps > 0) {
+      const float inv_rendered = 1.0f / float(rendered_steps);
+      for (float &v : accum) {
+        v *= inv_rendered;
+      }
       std::memcpy(rp->ibuf->float_data_for_write(), accum.data(), float_count * sizeof(float));
     }
-
-    DRW_render_set_time(eng, depsgraph, initial_frame, initial_subframe);
-    RE_engine_frame_set(eng, initial_frame, initial_subframe);
   };
 
   auto store_metadata_cb = [&](RenderResult *render_result) {

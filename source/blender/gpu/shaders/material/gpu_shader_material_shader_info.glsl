@@ -26,8 +26,10 @@ void node_shader_info(float3 position,
 [[node]]
 void node_shader_info_light_groups(float3 position,
                                    float3 normal,
-                                   float4 light_groups,
-                                   float4 light_group_shadows,
+                                   float4 lg_lo,
+                                   float4 lg_hi,
+                                   float4 lgs_lo,
+                                   float4 lgs_hi,
                                    float4 &half_light,
                                    float &shadows,
                                    float &self_shadows,
@@ -35,10 +37,12 @@ void node_shader_info_light_groups(float3 position,
                                    float &half_lambert)
 {
 #if defined(GOO_ENGINE) && !defined(GPU_VERTEX_SHADER) && !defined(MAT_VOLUME)
+  int4 light_groups = int4(uint4(lg_lo + 0.5f) | (uint4(lg_hi + 0.5f) << 16u));
+  int4 light_group_shadows = int4(uint4(lgs_lo + 0.5f) | (uint4(lgs_hi + 0.5f) << 16u));
   goo_calc_shader_info(position,
                        normal,
-                       floatBitsToInt(light_groups),
-                       floatBitsToInt(light_group_shadows),
+                       light_groups,
+                       light_group_shadows,
                        half_light,
                        shadows,
                        self_shadows,

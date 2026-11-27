@@ -128,7 +128,8 @@ void RenderPassModule::init(const Scene *scene,
                             bool is_image_render,
                             float4 world_fallback,
                             bool has_world_shader,
-                            bool use_sky)
+                            bool use_sky,
+                            float view_clip_end)
 {
   pass_buf_ = GooPassBlock{};
   pass_buf_.normal_id = -1;
@@ -384,7 +385,7 @@ void RenderPassModule::init(const Scene *scene,
   }
   const float clip_far = (scene && scene->camera && scene->camera->type == OB_CAMERA) ?
                              reinterpret_cast<const Camera *>(scene->camera->data)->clip_end :
-                             100.0f;
+                             std::max(view_clip_end, 1.0f);
   unf_depth_scale_ = (clip_far > 1e-3f) ? (1.0f / std::max(clip_far * 0.25f, 1.0f)) : 0.05f;
 
   const bool use_fallback_env = (!use_sky) || (!has_world_shader);
@@ -426,7 +427,10 @@ void RenderPassModule::begin_sync(const ViewLayer *view_layer, bool is_image_ren
     }
   }
 
-  crypto_object_buf_.resize(16);
+  if (crypto_object_buf_.size() < 16) {
+    crypto_object_buf_.resize(16);
+  }
+  crypto_object_buf_.as_span().fill(float2(0.0f));
 
   const eGPUTextureUsage dummy_usage = GPU_TEXTURE_USAGE_SHADER_READ |
                                       GPU_TEXTURE_USAGE_SHADER_WRITE |
@@ -539,7 +543,12 @@ void RenderPassModule::sync_object(const Object *ob, ResourceHandleRange handle)
   }
 
   for (ResourceID resource_id : handle.id_range()) {
-    crypto_object_buf_.get_or_resize(resource_id.index()) = object_hashes;
+    const uint idx = resource_id.index();
+    const int64_t old_size = crypto_object_buf_.size();
+    crypto_object_buf_.get_or_resize(idx) = object_hashes;
+    for (int64_t j = old_size; j < int64_t(idx); j++) {
+      crypto_object_buf_[j] = float2(0.0f);
+    }
   }
 }
 
@@ -691,7 +700,8 @@ void RenderPassModule::accumulate_sample(Manager &manager,
                                          gpu::Texture *sample_depth_tx,
                                          int sample_index,
                                          int total_samples,
-                                         int overscan_px)
+                                         int overscan_px,
+                                         bool progressive)
 {
   if (!any_pass_active()) {
     return;
@@ -700,7 +710,9 @@ void RenderPassModule::accumulate_sample(Manager &manager,
   unf_output_extent_ = output_extent_;
   unf_overscan_offset_ = int2(overscan_px);
   unf_sample_index_ = sample_index;
-  unf_sample_weight_ = 1.0f / float(std::max(total_samples, 1));
+  unf_accum_blend_ = progressive ? 1 : 0;
+  unf_sample_weight_ = progressive ? (1.0f / float(std::max(sample_index + 1, 1))) :
+                                     (1.0f / float(std::max(total_samples, 1)));
   accum_sample_depth_ptr_ = sample_depth_tx;
 
   ShaderModule &sh = ShaderModule::get();
@@ -721,6 +733,7 @@ void RenderPassModule::accumulate_sample(Manager &manager,
   pass.push_constant("overscan_offset", &unf_overscan_offset_);
   pass.push_constant("sample_index", &unf_sample_index_);
   pass.push_constant("sample_weight", &unf_sample_weight_);
+  pass.push_constant("accum_blend", &unf_accum_blend_);
   pass.barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
   pass.dispatch(groups);
   manager.submit(pass, sample_view);
@@ -783,10 +796,10 @@ static void copy_layer_readback(gpu::Texture *layer_tx,
       const int sy = std::clamp(rect.ymin + y, 0, extent.y - 1);
       for (int x = 0; x < rw; x++) {
         const int sx = std::clamp(rect.xmin + x, 0, extent.x - 1);
-        const int src_idx = (sy * extent.x + sx) * src_channels;
-        const int dst_idx = (y * rp->rectx + x) * dst_channels;
+        const size_t src_idx = (size_t(sy) * size_t(extent.x) + size_t(sx)) * size_t(src_channels);
+        const size_t dst_idx = (size_t(y) * size_t(rp->rectx) + size_t(x)) * size_t(dst_channels);
         for (int c = 0; c < dst_channels; c++) {
-          dst[dst_idx + c] = src[src_idx + c];
+          dst[dst_idx + size_t(c)] = src[src_idx + size_t(c)];
         }
       }
     }
@@ -878,8 +891,10 @@ void RenderPassModule::read_render_passes(RenderLayer *layer,
 
 void RenderPassModule::store_metadata(RenderResult *rr)
 {
-  if (session_ && rr != nullptr) {
-    BKE_cryptomatte_store_metadata(session_.get(), rr);
+  const bke::cryptomatte::CryptomatteSessionPtr &active_session =
+      frozen_session_ ? frozen_session_ : session_;
+  if (active_session && rr != nullptr) {
+    BKE_cryptomatte_store_metadata(active_session.get(), rr);
   }
 }
 

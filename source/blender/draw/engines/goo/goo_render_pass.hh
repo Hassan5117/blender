@@ -51,6 +51,7 @@ class RenderPassModule {
   draw::StorageArrayBuffer<float2, 16> crypto_object_buf_;
 
   bke::cryptomatte::CryptomatteSessionPtr session_;
+  bke::cryptomatte::CryptomatteSessionPtr frozen_session_;
   bke::cryptomatte::CryptomatteLayer *object_layer_ = nullptr;
   bke::cryptomatte::CryptomatteLayer *asset_layer_ = nullptr;
   bke::cryptomatte::CryptomatteLayer *material_layer_ = nullptr;
@@ -91,6 +92,7 @@ class RenderPassModule {
   int2 unf_overscan_offset_ = int2(0);
   int unf_sample_index_ = 0;
   float unf_sample_weight_ = 1.0f;
+  int unf_accum_blend_ = 0;
   int unf_crypto_layer_count_ = 0;
   int unf_crypto_levels_ = 6;
   int unf_display_mode_ = GOO_DISPLAY_MODE_COMBINED;
@@ -120,7 +122,8 @@ class RenderPassModule {
             bool is_image_render,
             float4 world_fallback,
             bool has_world_shader,
-            bool use_sky);
+            bool use_sky,
+            float view_clip_end = 100.0f);
 
   void begin_sync(const ViewLayer *view_layer, bool is_image_render);
   void sync_object(const Object *ob, ResourceHandleRange handle);
@@ -145,7 +148,14 @@ class RenderPassModule {
                          gpu::Texture *sample_depth_tx,
                          int sample_index,
                          int total_samples,
-                         int overscan_px);
+                         int overscan_px,
+                         bool progressive = false);
+  void freeze_cryptomatte_metadata()
+  {
+    if (session_) {
+      frozen_session_ = std::move(session_);
+    }
+  }
   void finalize_passes(Manager &manager);
   bool is_display_override() const
   {

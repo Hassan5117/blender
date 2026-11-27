@@ -115,6 +115,9 @@ static int node_shader_gpu_sdf_op(GPUMaterial *mat,
                                   GPUNodeStack *out)
 {
   const NodeSdfOp *sdf = static_cast<const NodeSdfOp *>(node->storage);
+  if (sdf == nullptr) {
+    return 0;
+  }
   const char *name = node_shader_sdf_op_get_name(sdf->operation);
   if (name != nullptr) {
     const float invert = sdf->invert ? 1.0f : -1.0f;
@@ -129,6 +132,10 @@ static void node_shader_label_sdf_op(const bNodeTree * /*ntree*/,
                                      int label_maxncpy)
 {
   const NodeSdfOp *node_storage = static_cast<const NodeSdfOp *>(node->storage);
+  if (node_storage == nullptr) {
+    BLI_strncpy_utf8(label, IFACE_("Unknown SDF Op"), label_maxncpy);
+    return;
+  }
   const char *name;
   const bool enum_label = RNA_enum_name(rna_enum_node_sdf_op_items, node_storage->operation, &name);
   if (!enum_label) {
@@ -140,6 +147,9 @@ static void node_shader_label_sdf_op(const bNodeTree * /*ntree*/,
 static void node_shader_update_sdf_op(bNodeTree *ntree, bNode *node)
 {
   const NodeSdfOp *sdf = static_cast<const NodeSdfOp *>(node->storage);
+  if (sdf == nullptr) {
+    return;
+  }
 
   Span<bNodeSocket *> inputs = node->input_sockets();
   bNodeSocket *sock_input_a = inputs[0];

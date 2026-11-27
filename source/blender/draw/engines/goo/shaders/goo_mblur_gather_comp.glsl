@@ -108,7 +108,7 @@ void main()
 
       /* Exposure-conserving blend: foreground/background coverage plus stationary self weight. */
       float w_fg = fg * saturate((tap_speed + 0.5f - sample_dist_px) / 2.0f);
-      float w_bg = bg * saturate((center_speed + 0.5f - sample_dist_px) / 2.0f);
+      float w_bg = bg * saturate((length(c_vel) + 0.5f - sample_dist_px) / 2.0f);
       float w_tap = max(w_fg, w_bg);
       float w_self = 1.0f - w_tap;
 

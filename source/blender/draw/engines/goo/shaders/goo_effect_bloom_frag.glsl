@@ -106,7 +106,7 @@ float3 upsample_filter(sampler2D tex, float2 uv, float2 texelSize)
 
 float4 step_blit()
 {
-  float2 uv = screen_uv + sourceBufferTexelSize.xy * 0.5f;
+  float2 uv = screen_uv;
 
 #ifdef HIGH_QUALITY /* Anti flicker */
   float3 d = sourceBufferTexelSize.xyx * float3(1, 1, 0);

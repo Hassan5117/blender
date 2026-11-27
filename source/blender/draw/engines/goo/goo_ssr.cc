@@ -53,12 +53,11 @@ void SsrModule::init_buffers(int2 render_extent,
                                       render_extent;
     ssr_hit_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_16_16_16_16, trace_ext, img_usage);
 
-    const int hiz_mips = safe_mip_count(render_extent, GOO_HIZ_MIPS);
     if (hiz_depth_tx_.ensure_2d(
-            gpu::TextureFormat::SFLOAT_32, render_extent, img_usage, nullptr, hiz_mips))
+            gpu::TextureFormat::SFLOAT_32, render_extent, img_usage, nullptr, 1))
     {
       hiz_depth_tx_.ensure_mip_views();
-      GPU_texture_mipmap_mode(hiz_depth_tx_, true, false);
+      GPU_texture_mipmap_mode(hiz_depth_tx_, false, false);
     }
     else {
       hiz_depth_tx_.ensure_mip_views();
@@ -208,25 +207,12 @@ void SsrModule::build_hiz_pyramid(Manager &manager, gpu::Texture *prepass_depth_
     return;
   }
   hiz_depth_tx_.ensure_mip_views();
-  const int mips = hiz_depth_tx_.mip_count();
 
   unf_depth_src_tx_ = prepass_depth_tx;
   unf_dst_img_ = hiz_depth_tx_.mip_view(0);
   unf_extent_ = extent;
   unf_hiz_copy_dispatch_ = int3(math::divide_ceil(extent, int2(8)), 1);
   manager.submit(hiz_copy_ps_);
-
-  int2 cur_ext = extent;
-  for (int m = 1; m < mips; m++) {
-    const int2 dst_ext = math::max(cur_ext / 2, int2(1));
-    unf_src_tx_ = hiz_depth_tx_.mip_view(m - 1);
-    unf_dst_img_ = hiz_depth_tx_.mip_view(m);
-    unf_src_extent_ = cur_ext;
-    unf_dst_extent_ = dst_ext;
-    unf_hiz_down_dispatch_ = int3(math::divide_ceil(dst_ext, int2(8)), 1);
-    manager.submit(hiz_downsample_ps_);
-    cur_ext = dst_ext;
-  }
   GPU_memory_barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS);
 }
 
