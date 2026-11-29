@@ -1720,6 +1720,15 @@ void PaintOperation::on_stroke_done(const bContext &C)
     fill_opacities.finish();
   }
 
+  if ((scene_->toolsettings->gpencil_flags & GP_TOOL_FLAG_AUTOCLOSE_STROKE) != 0) {
+    if (bke::SpanAttributeWriter<bool> cyclic = attributes.lookup_or_add_for_write_span<bool>(
+            "cyclic", bke::AttrDomain::Curve))
+    {
+      cyclic.span[active_curve] = true;
+      cyclic.finish();
+    }
+  }
+
   /* Remove trailing points with radii close to zero. */
   trim_end_points(drawing, 1e-5f, on_back, active_curve);
 

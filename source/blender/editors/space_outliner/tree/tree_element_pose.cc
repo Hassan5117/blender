@@ -31,15 +31,21 @@ TreeElementPoseBase::TreeElementPoseBase(TreeElement &legacy_te, Object &object)
   legacy_te.name = IFACE_("Pose");
 }
 
-void TreeElementPoseBase::expand(SpaceOutliner & /*space_outliner*/) const
+void TreeElementPoseBase::expand(SpaceOutliner &space_outliner) const
 {
   bArmature *arm = id_cast<bArmature *>(object_.data);
 
   /* channels undefined in editmode, but we want the 'tenla' pose icon itself */
   if ((arm->edbo == nullptr) && (object_.mode & OB_MODE_POSE)) {
+    const bool filter_flagged = (space_outliner.filter & SO_FILTER_NO_BONE_FLAG) != 0;
     int const_index = 1000; /* ensure unique id for bone constraints */
 
     for (const auto [a, pchan] : object_.pose->chanbase.enumerate()) {
+      pchan.temp = nullptr;
+      if (filter_flagged && (pchan.drawflag & PCHAN_DRAW_HIDE_OUTLINER)) {
+        continue;
+      }
+
       TreeElement *ten = add_element(
           &legacy_te_.subtree, &object_.id, &pchan, &legacy_te_, TSE_POSE_CHANNEL, a);
       pchan.temp = static_cast<void *>(ten);
@@ -60,13 +66,17 @@ void TreeElementPoseBase::expand(SpaceOutliner & /*space_outliner*/) const
     /* make hierarchy */
     TreeElement *ten = static_cast<TreeElement *>(legacy_te_.subtree.first);
     while (ten) {
-      TreeElement *nten = ten->next, *par;
+      TreeElement *nten = ten->next;
       TreeStoreElem *tselem = TREESTORE(ten);
       if (tselem->type == TSE_POSE_CHANNEL) {
         bPoseChannel *pchan = static_cast<bPoseChannel *>(ten->directdata);
-        if (pchan->parent) {
+        bPoseChannel *parent_pchan = pchan->parent;
+        while (parent_pchan != nullptr && parent_pchan->temp == nullptr) {
+          parent_pchan = parent_pchan->parent;
+        }
+        if (parent_pchan != nullptr) {
+          TreeElement *par = static_cast<TreeElement *>(parent_pchan->temp);
           BLI_remlink(&legacy_te_.subtree, ten);
-          par = static_cast<TreeElement *>(pchan->parent->temp);
           BLI_addtail(&par->subtree, ten);
           ten->parent = par;
         }

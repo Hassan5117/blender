@@ -137,7 +137,22 @@ static std::unique_ptr<GreasePencilStrokeOperation> get_stroke_operation(bContex
   else if (mode == PaintMode::SculptGPencil) {
 
     if (brush_switch_mode == BrushSwitchMode::Smooth) {
-      return greasepencil::new_smooth_operation(stroke_mode, true);
+      using greasepencil::SmoothContextType;
+      switch (eBrushGPSculptType(brush.gpencil_sculpt_brush_type)) {
+        case GPSCULPT_BRUSH_TYPE_SMOOTH:
+          return greasepencil::new_smooth_operation(stroke_mode);
+        case GPSCULPT_BRUSH_TYPE_THICKNESS:
+          return greasepencil::new_smooth_operation(stroke_mode, true, SmoothContextType::Thickness);
+        case GPSCULPT_BRUSH_TYPE_STRENGTH:
+          return greasepencil::new_smooth_operation(stroke_mode, true, SmoothContextType::Strength);
+        case GPSCULPT_BRUSH_TYPE_GRAB:
+        case GPSCULPT_BRUSH_TYPE_PUSH:
+        case GPSCULPT_BRUSH_TYPE_TWIST:
+        case GPSCULPT_BRUSH_TYPE_PINCH:
+        case GPSCULPT_BRUSH_TYPE_RANDOMIZE:
+        case GPSCULPT_BRUSH_TYPE_CLONE:
+          return greasepencil::new_smooth_operation(stroke_mode, true, SmoothContextType::Position);
+      }
     }
     switch (eBrushGPSculptType(brush.gpencil_sculpt_brush_type)) {
       case GPSCULPT_BRUSH_TYPE_SMOOTH:

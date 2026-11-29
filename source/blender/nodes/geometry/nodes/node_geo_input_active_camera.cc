@@ -12,6 +12,12 @@ namespace blender::nodes::node_geo_input_active_camera_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const bool is_geometry = b.tree_or_null() ? b.tree_or_null()->type == NTREE_GEOMETRY : true;
+  b.add_input<decl::Bool>("Ignore Scene Override"_ustr)
+      .default_value(false)
+      .available(is_geometry)
+      .description(
+          "Use the scene's active camera even if a Geometry Nodes camera override is set");
   b.add_output<decl::Object>("Active Camera"_ustr)
       .description("The camera used for rendering the scene");
 }
@@ -19,7 +25,11 @@ static void node_declare(NodeDeclarationBuilder &b)
 static void node_exec(GeoNodeExecParams params)
 {
   const Scene *scene = DEG_get_evaluated_scene(params.depsgraph());
-  Object *camera = DEG_get_evaluated(params.depsgraph(), scene->camera);
+  const bool ignore_override = params.extract_input<bool>("Ignore Scene Override"_ustr);
+  Object *cam_src = (!ignore_override && scene->gn_camera_override != nullptr) ?
+                        scene->gn_camera_override :
+                        scene->camera;
+  Object *camera = DEG_get_evaluated(params.depsgraph(), cam_src);
   params.set_output("Active Camera"_ustr, camera);
 }
 

@@ -3740,8 +3740,8 @@ static size_t animdata_filter_dopesheet(bAnimContext *ac,
     }
   }
 
-  /* Annotations are always shown if "Only Show Selected" is disabled. */
-  if (!use_only_selected && !(ac->filters.flag & ADS_FILTER_NOGPENCIL)) {
+  /* Annotations are shown regardless of "Only Show Selected". */
+  if (!(ac->filters.flag & ADS_FILTER_NOGPENCIL)) {
     for (bGPdata &gp_data : ac->bmain->gpencils) {
       items += animdata_filter_ds_gpencil(ac, anim_data, &gp_data, filter_mode);
     }

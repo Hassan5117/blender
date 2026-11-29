@@ -17,8 +17,11 @@ namespace blender::nodes::node_geo_input_scene_time_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const bool is_geometry = b.tree_or_null() ? b.tree_or_null()->type == NTREE_GEOMETRY : true;
   b.add_output<decl::Float>("Seconds"_ustr);
   b.add_output<decl::Float>("Frame"_ustr);
+  b.add_output<decl::Float>("Start Frame"_ustr).available(is_geometry);
+  b.add_output<decl::Float>("End Frame"_ustr).available(is_geometry);
 }
 
 static void node_exec(GeoNodeExecParams params)
@@ -28,16 +31,18 @@ static void node_exec(GeoNodeExecParams params)
   const double frame_rate = double(scene->r.frs_sec) / double(scene->r.frs_sec_base);
   params.set_output("Seconds"_ustr, float(scene_ctime / frame_rate));
   params.set_output("Frame"_ustr, scene_ctime);
+  params.set_output("Start Frame"_ustr, float(scene->r.sfra));
+  params.set_output("End Frame"_ustr, float(scene->r.efra));
 }
 
 static int node_shader_gpu(GPUMaterial *mat,
-                           bNode *node,
+                           bNode * /*node*/,
                            bNodeExecData * /*execdata*/,
-                           GPUNodeStack *in,
+                           GPUNodeStack * /*in*/,
                            GPUNodeStack *out)
 {
   GPU_material_flag_set(mat, GPU_MATFLAG_SCENE_TIME);
-  GPU_stack_link(mat, node, "node_scene_time", in, out);
+  GPU_link(mat, "node_scene_time", &out[0].link, &out[1].link);
   return 1;
 }
 

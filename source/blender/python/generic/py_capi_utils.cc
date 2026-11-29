@@ -13,6 +13,8 @@
 #define PY_SSIZE_T_CLEAN
 
 #include <Python.h>
+#include <cfloat>
+#include <cmath>
 #include <frameobject.h>
 
 #include "BLI_utildefines.h" /* for bool */
@@ -1711,7 +1713,11 @@ bool PyC_RunString_AsNumber(const char *imports[],
     if (val == -1 && PyErr_Occurred()) {
       ok = false;
     }
-    else if (!isfinite(val)) {
+    else if (std::isinf(val)) {
+      *r_value = (val > 0.0) ? double(FLT_MAX) : double(-FLT_MAX);
+      ok = true;
+    }
+    else if (std::isnan(val)) {
       *r_value = 0.0;
       ok = true;
     }

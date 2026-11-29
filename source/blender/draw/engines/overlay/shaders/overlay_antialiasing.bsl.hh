@@ -161,7 +161,7 @@ struct FragOut {
                                  neighbor_dist(neighbors[3], int2(0, -1)));
 
   /* Compute per-neighbor line coverage */
-  float line_kernel = theme.sizes.pixel * 0.5f - 0.5f;
+  float line_kernel = theme.sizes.viewport_line * 0.5f - 0.5f;
   float4 coverage = line_coverage(neighbor_dists, line_kernel, srt.do_smooth_lines);
 
   /* Multiply current output color by center pixel's line coverage. */

@@ -252,6 +252,7 @@ ENUM_OPERATORS(ePchan_IkFlag);
 enum ePchan_DrawFlag : char {
   PCHAN_DRAW_NO_CUSTOM_BONE_SIZE = (1 << 0),
   PCHAN_DRAW_HIDDEN = (1 << 1),
+  PCHAN_DRAW_HIDE_OUTLINER = (1 << 2),
 };
 ENUM_OPERATORS(ePchan_DrawFlag);
 

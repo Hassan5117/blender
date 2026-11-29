@@ -416,6 +416,7 @@ void Resources::update_theme_settings(const DRWContext *ctx, const State &state)
       *size *= U.pixelsize;
     } while (++size <= size_end);
   }
+  gb.sizes.viewport_line = max_ff(U.viewport_line_width, 1.0f);
 
   /* Pixel fraction. Use orthographic size in 3d, visible region size in 2D. */
   if (state.rv3d) {

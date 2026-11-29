@@ -4624,6 +4624,12 @@ static void rna_def_space_outliner(BlenderRNA *brna)
       prop, "Show Other Objects", "Show curves, lattices, light probes, fonts, ...");
   RNA_def_property_update(prop, NC_SPACE | ND_SPACE_OUTLINER, nullptr);
 
+  prop = RNA_def_property(srna, "use_filter_bone_flag", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "filter", SO_FILTER_NO_BONE_FLAG);
+  RNA_def_property_ui_text(
+      prop, "Hide Flagged Bones", "Hide pose bones marked as Hide in Outliner");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_OUTLINER, nullptr);
+
   /* Libraries filter. */
   prop = RNA_def_property(srna, "use_filter_id_type", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "filter", SO_FILTER_ID_TYPE);

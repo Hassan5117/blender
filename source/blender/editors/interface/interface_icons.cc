@@ -27,6 +27,7 @@
 #include "DNA_object_force_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_sequence_types.h"
+#include "DNA_userdef_types.h"
 
 #include "RNA_access.hh"
 #include "RNA_prototypes.hh"
@@ -1323,8 +1324,12 @@ static void icon_set_image(const bContext *C,
 {
   if (!prv_img) {
     if (G.debug & G_DEBUG) {
-      CLOG_WARN(&LOG, "%s: no preview image for this ID: %s", __func__, id->name);
+      CLOG_WARN(&LOG, "%s: no preview image for this ID: %s", __func__, id ? id->name : "<null>");
     }
+    return;
+  }
+
+  if (id != nullptr && GS(id->name) == ID_MA && U.experimental.disable_material_icon) {
     return;
   }
 

@@ -997,6 +997,15 @@ static void rna_Scene_camera_update(Main *bmain, Scene * /*scene_unused*/, Point
   DEG_relations_tag_update(bmain);
 }
 
+static void rna_Scene_gn_camera_override_update(Main *bmain,
+                                                Scene * /*scene_unused*/,
+                                                PointerRNA *ptr)
+{
+  Scene *scene = static_cast<Scene *>(ptr->data);
+  DEG_id_tag_update(&scene->id, ID_RECALC_SYNC_TO_EVAL | ID_RECALC_GEOMETRY);
+  DEG_relations_tag_update(bmain);
+}
+
 static void rna_Scene_fps_update(Main *bmain, Scene * /*active_scene*/, PointerRNA *ptr)
 {
   Scene *scene = id_cast<Scene *>(ptr->owner_id);
@@ -4043,6 +4052,15 @@ static void rna_def_tool_settings(BlenderRNA *brna)
       prop,
       "Automerge",
       "Join the last drawn stroke with previous strokes in the active layer by distance");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_SCENE | ND_TOOLSETTINGS, nullptr);
+
+  prop = RNA_def_property(srna, "use_gpencil_autoclose_strokes", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "gpencil_flags", GP_TOOL_FLAG_AUTOCLOSE_STROKE);
+  RNA_def_property_flag(prop, PROP_DEG_SYNC_ONLY);
+  RNA_def_property_boolean_default(prop, false);
+  RNA_def_property_ui_icon(prop, ICON_AUTOMERGE_OFF, 1);
+  RNA_def_property_ui_text(prop, "Autoclose", "Automatically close newly drawn strokes");
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_update(prop, NC_SCENE | ND_TOOLSETTINGS, nullptr);
 
@@ -9094,6 +9112,17 @@ void RNA_def_scene(BlenderRNA *brna)
   RNA_def_property_pointer_funcs(prop, nullptr, nullptr, nullptr, "rna_Camera_object_poll");
   RNA_def_property_ui_text(prop, "Camera", "Active camera, used for rendering the scene");
   RNA_def_property_update(prop, NC_SCENE | NA_EDITED, "rna_Scene_camera_update");
+
+  prop = RNA_def_property(srna, "gn_camera_override", PROP_POINTER, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_SELF_CHECK);
+  RNA_def_property_struct_type(prop, "Object");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_pointer_funcs(prop, nullptr, nullptr, nullptr, "rna_Camera_object_poll");
+  RNA_def_property_ui_text(
+      prop,
+      "Geometry Nodes Camera Override",
+      "Override active camera for Geometry Nodes Active Camera node");
+  RNA_def_property_update(prop, NC_SCENE | NA_EDITED, "rna_Scene_gn_camera_override_update");
 
   prop = RNA_def_property(srna, "background_set", PROP_POINTER, PROP_NONE);
   RNA_def_property_pointer_sdna(prop, nullptr, "set");

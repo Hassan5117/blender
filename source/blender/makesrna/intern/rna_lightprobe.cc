@@ -106,6 +106,27 @@ static void rna_def_lightprobe(BlenderRNA *brna)
       prop, "Clip Start", "Probe clip start, below which objects will not appear in reflections");
   RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, "rna_LightProbe_recalc");
 
+  prop = RNA_def_property(srna, "clip_end", PROP_FLOAT, PROP_DISTANCE);
+  RNA_def_property_float_sdna(prop, nullptr, "clipend");
+  RNA_def_property_range(prop, 1e-6f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.001f, FLT_MAX, 10, 3);
+  RNA_def_property_ui_text(
+      prop, "Clip End", "Probe clip end, beyond which objects will not appear in reflections");
+  RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, "rna_LightProbe_recalc");
+
+  prop = RNA_def_property(srna, "falloff", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_text(prop, "Falloff", "Control how fast the probe influence decreases");
+  RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, nullptr);
+
+  prop = RNA_def_property(srna, "intensity", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "intensity");
+  RNA_def_property_range(prop, 0.0f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.0f, 3.0f, 1.0, 3);
+  RNA_def_property_ui_text(
+      prop, "Intensity", "Modify the intensity of the lighting captured by this probe");
+  RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, "rna_LightProbe_recalc");
+
   prop = RNA_def_property(srna, "show_clip", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", LIGHTPROBE_FLAG_SHOW_CLIP_DIST);
   RNA_def_property_ui_text(prop, "Clipping", "Show the clipping distances in the 3D view");
@@ -231,19 +252,6 @@ static void rna_def_lightprobe_sphere(BlenderRNA *brna)
   RNA_def_property_ui_text(prop, "Type", "Type of influence volume");
   RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, nullptr);
 
-  prop = RNA_def_property(srna, "falloff", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(prop, "Falloff", "Control how fast the probe influence decreases");
-  RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, nullptr);
-
-  prop = RNA_def_property(srna, "clip_end", PROP_FLOAT, PROP_DISTANCE);
-  RNA_def_property_float_sdna(prop, nullptr, "clipend");
-  RNA_def_property_range(prop, 1e-6f, FLT_MAX);
-  RNA_def_property_ui_range(prop, 0.001f, FLT_MAX, 10, 3);
-  RNA_def_property_ui_text(
-      prop, "Clip End", "Probe clip end, beyond which objects will not appear in reflections");
-  RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, "rna_LightProbe_recalc");
-
   /* Custom parallax */
   prop = RNA_def_property(srna, "use_custom_parallax", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", LIGHTPROBE_FLAG_CUSTOM_PARALLAX);
@@ -278,14 +286,6 @@ static void rna_def_lightprobe_volume(BlenderRNA *brna)
   RNA_def_struct_ui_text(
       srna, "Volume Probe", "Light probe that captures low frequency lighting inside a volume");
   RNA_def_struct_ui_icon(srna, ICON_LIGHTPROBE_VOLUME);
-
-  prop = RNA_def_property(srna, "intensity", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "intensity");
-  RNA_def_property_range(prop, 0.0f, FLT_MAX);
-  RNA_def_property_ui_range(prop, 0.0f, 3.0f, 1.0, 3);
-  RNA_def_property_ui_text(
-      prop, "Intensity", "Modify the intensity of the lighting captured by this probe");
-  RNA_def_property_update(prop, NC_MATERIAL | ND_SHADING, "rna_LightProbe_recalc");
 
   /* Irradiance grid */
   prop = RNA_def_property(srna, "resolution_x", PROP_INT, PROP_NONE);

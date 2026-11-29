@@ -41,8 +41,11 @@ void DepsgraphNodeBuilder::build_scene_camera(Scene *scene)
   if (scene->camera != nullptr) {
     build_object(-1, scene->camera, DEG_ID_LINKED_INDIRECTLY, true);
   }
+  if (!ELEM(scene->gn_camera_override, nullptr, scene->camera)) {
+    build_object(-1, scene->gn_camera_override, DEG_ID_LINKED_INDIRECTLY, true);
+  }
   for (TimeMarker &marker : scene->markers) {
-    if (!ELEM(marker.camera, nullptr, scene->camera)) {
+    if (!ELEM(marker.camera, nullptr, scene->camera, scene->gn_camera_override)) {
       build_object(-1, marker.camera, DEG_ID_LINKED_INDIRECTLY, true);
     }
   }

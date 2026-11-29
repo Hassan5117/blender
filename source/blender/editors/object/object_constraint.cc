@@ -35,6 +35,7 @@
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
 #include "BKE_layer.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_object.hh"
@@ -2136,6 +2137,189 @@ void POSE_OT_constraints_copy(wmOperatorType *ot)
   /* API callbacks. */
   ot->exec = pose_constraint_copy_exec;
   ot->poll = ED_operator_posemode_exclusive;
+
+  /* flags */
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+}
+
+/** \} */
+
+/* ------------------------------------------------------------------- */
+/** \name Goo Merge Bone Constraints Operator
+ * \{ */
+
+struct IDRelinkUserData {
+  ID *src_object;
+  ID *dst_object;
+};
+
+static void con_relink_id_cb(bConstraint * /*con*/,
+                             ID **idpoin,
+                             bool is_reference,
+                             void *userdata)
+{
+  auto *relink = static_cast<IDRelinkUserData *>(userdata);
+  if (*idpoin == relink->src_object) {
+    if (is_reference) {
+      id_us_min(*idpoin);
+    }
+    *idpoin = relink->dst_object;
+    if (is_reference) {
+      id_us_plus(relink->dst_object);
+    }
+  }
+}
+
+static wmOperatorStatus pose_constraints_merge_exec(bContext *C, wmOperator *op)
+{
+  Main *bmain = CTX_data_main(C);
+
+  Object *obact = nullptr;
+  {
+    PropertyRNA *prop = RNA_struct_find_property(op->ptr, "src_object_name");
+    EnumPropertyItem enum_item;
+    const int enum_id = RNA_enum_get(op->ptr, "src_object_name");
+    if (!RNA_property_enum_item_from_value(C, op->ptr, prop, enum_id, &enum_item) ||
+        enum_item.identifier == nullptr)
+    {
+      BKE_report(op->reports, RPT_ERROR, "No source object set");
+      return OPERATOR_CANCELLED;
+    }
+
+    for (Object &main_ob : bmain->objects) {
+      if (STREQ(main_ob.id.name, enum_item.identifier)) {
+        obact = &main_ob;
+        break;
+      }
+    }
+
+    if (obact == nullptr || obact->pose == nullptr) {
+      BKE_reportf(op->reports,
+                  RPT_ERROR,
+                  "Source armature '%s' not found or has no pose",
+                  enum_item.identifier);
+      return OPERATOR_CANCELLED;
+    }
+  }
+
+  Object *prev_ob = nullptr;
+  int num_cons = 0;
+
+  CTX_DATA_BEGIN_WITH_ID (C, bPoseChannel *, pchan, selected_pose_bones, Object *, pose_ob) {
+    if (pose_ob == obact) {
+      continue;
+    }
+
+    bPoseChannel *pchan_src = nullptr;
+    for (bPoseChannel &active_pchan : obact->pose->chanbase) {
+      if (STREQ(pchan->name, active_pchan.name)) {
+        pchan_src = &active_pchan;
+        break;
+      }
+    }
+
+    if (pchan_src == nullptr) {
+      continue;
+    }
+
+    BKE_constraints_free(&pchan->constraints);
+    BKE_constraints_copy(&pchan->constraints, &pchan_src->constraints, true);
+
+    IDRelinkUserData userdata{};
+    userdata.src_object = id_cast<ID *>(obact);
+    userdata.dst_object = id_cast<ID *>(pose_ob);
+
+    for (bConstraint &con : pchan->constraints) {
+      num_cons += 1;
+      const bConstraintTypeInfo *cti = BKE_constraint_typeinfo_get(&con);
+      if (cti && cti->id_looper) {
+        cti->id_looper(&con, con_relink_id_cb, &userdata);
+      }
+      con_relink_id_cb(&con, reinterpret_cast<ID **>(&con.space_object), false, &userdata);
+    }
+
+    if (prev_ob != pose_ob) {
+      BKE_pose_update_constraint_flags(*pose_ob);
+      BKE_pose_tag_recalc(bmain, pose_ob->pose);
+      DEG_id_tag_update(id_cast<ID *>(pose_ob), ID_RECALC_GEOMETRY);
+      prev_ob = pose_ob;
+    }
+  }
+  CTX_DATA_END;
+
+  DEG_relations_tag_update(bmain);
+
+  WM_event_add_notifier(C, NC_OBJECT | ND_CONSTRAINT, nullptr);
+
+  BKE_reportf(op->reports, RPT_INFO, "%d constraints copied from %s", num_cons, obact->id.name);
+
+  return OPERATOR_FINISHED;
+}
+
+static wmOperatorStatus pose_constraints_merge_invoke(bContext *C,
+                                                      wmOperator *op,
+                                                      const wmEvent * /*event*/)
+{
+  PropertyRNA *prop = RNA_struct_find_property(op->ptr, "src_object_name");
+  if (RNA_property_is_set(op->ptr, prop)) {
+    return pose_constraints_merge_exec(C, op);
+  }
+
+  return WM_operator_props_dialog_popup(C, op, 200);
+}
+
+static const EnumPropertyItem *armature_names_enum_itemf(bContext *C,
+                                                         PointerRNA * /*ptr*/,
+                                                         PropertyRNA * /*prop*/,
+                                                         bool *r_free)
+{
+  EnumPropertyItem *item = nullptr;
+  EnumPropertyItem item_tmp = {0};
+  int totitem = 0;
+  int i = 0;
+
+  if (C == nullptr) {
+    return rna_enum_dummy_DEFAULT_items;
+  }
+
+  Main *bmain = CTX_data_main(C);
+  for (Object &ob : bmain->objects) {
+    if (ob.type != OB_ARMATURE) {
+      continue;
+    }
+    item_tmp.identifier = ob.id.name;
+    item_tmp.name = ob.id.name + 2;
+    item_tmp.value = ++i;
+    RNA_enum_item_add(&item, &totitem, &item_tmp);
+  }
+
+  RNA_enum_item_end(&item, &totitem);
+  *r_free = true;
+
+  return item;
+}
+
+void POSE_OT_constraints_merge(wmOperatorType *ot)
+{
+  /* identifiers */
+  ot->name = "Merge Bone Constraints from Object";
+  ot->idname = "POSE_OT_constraints_merge";
+  ot->description = "Copy pose constraints from the target object to selected pose bones";
+
+  /* api callbacks */
+  ot->exec = pose_constraints_merge_exec;
+  ot->invoke = pose_constraints_merge_invoke;
+  ot->poll = ED_operator_posemode_exclusive;
+
+  PropertyRNA *prop = RNA_def_enum(ot->srna,
+                                   "src_object_name",
+                                   rna_enum_dummy_DEFAULT_items,
+                                   0,
+                                   "Source",
+                                   "Object name to copy constraints from");
+  RNA_def_enum_funcs(prop, armature_names_enum_itemf);
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  ot->prop = prop;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;

@@ -235,8 +235,17 @@ std::unique_ptr<GreasePencilStrokeOperation> new_weight_paint_draw_operation(
 std::unique_ptr<GreasePencilStrokeOperation> new_weight_paint_blur_operation();
 std::unique_ptr<GreasePencilStrokeOperation> new_weight_paint_average_operation();
 std::unique_ptr<GreasePencilStrokeOperation> new_weight_paint_smear_operation();
-std::unique_ptr<GreasePencilStrokeOperation> new_smooth_operation(BrushStrokeMode stroke_mode,
-                                                                  bool temp_smooth = false);
+enum class SmoothContextType {
+  Default = 0,
+  Position = 1,
+  Strength = 2,
+  Thickness = 3,
+};
+
+std::unique_ptr<GreasePencilStrokeOperation> new_smooth_operation(
+    BrushStrokeMode stroke_mode,
+    bool temp_smooth = false,
+    SmoothContextType context_type = SmoothContextType::Default);
 std::unique_ptr<GreasePencilStrokeOperation> new_thickness_operation(BrushStrokeMode stroke_mode);
 std::unique_ptr<GreasePencilStrokeOperation> new_strength_operation(BrushStrokeMode stroke_mode);
 std::unique_ptr<GreasePencilStrokeOperation> new_randomize_operation(BrushStrokeMode stroke_mode);

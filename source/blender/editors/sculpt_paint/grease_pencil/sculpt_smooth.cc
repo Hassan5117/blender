@@ -30,10 +30,11 @@ namespace blender::ed::sculpt_paint::greasepencil {
 class SmoothOperation : public GreasePencilStrokeOperationCommon {
  private:
   bool temp_smooth_;
+  SmoothContextType context_type_;
 
   /* Used when temporarily switching to smooth brush, save the previous active brush. */
-  Brush *saved_active_brush_;
-  int saved_smooth_size_; /* Smooth tool copies the size of the current tool. */
+  Brush *saved_active_brush_ = nullptr;
+  int saved_smooth_size_ = 0; /* Smooth tool copies the size of the current tool. */
 
   void toggle_smooth_brush_on(const bContext &C);
   void toggle_smooth_brush_off(const bContext &C);
@@ -41,8 +42,12 @@ class SmoothOperation : public GreasePencilStrokeOperationCommon {
  public:
   using GreasePencilStrokeOperationCommon::GreasePencilStrokeOperationCommon;
 
-  SmoothOperation(const BrushStrokeMode stroke_mode, const bool temp_smooth = false)
-      : GreasePencilStrokeOperationCommon(stroke_mode), temp_smooth_(temp_smooth)
+  SmoothOperation(const BrushStrokeMode stroke_mode,
+                  const bool temp_smooth = false,
+                  const SmoothContextType context_type = SmoothContextType::Default)
+      : GreasePencilStrokeOperationCommon(stroke_mode),
+        temp_smooth_(temp_smooth),
+        context_type_(context_type)
   {
   }
 
@@ -136,7 +141,10 @@ void SmoothOperation::on_stroke_extended(const bContext &C, const InputSample &e
         const VArray<bool> selection_varray = VArray<bool>::from_span(selection_array);
 
         bool changed = false;
-        if (sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_POSITION) {
+        if (((sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_POSITION) &&
+             context_type_ == SmoothContextType::Default) ||
+            context_type_ == SmoothContextType::Position)
+        {
           geometry::smooth_curve_positions(curves,
                                            curves.curves_range(),
                                            selection_varray,
@@ -148,7 +156,10 @@ void SmoothOperation::on_stroke_extended(const bContext &C, const InputSample &e
           params.drawing.tag_positions_changed();
           changed = true;
         }
-        if (sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_STRENGTH) {
+        if (((sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_STRENGTH) &&
+             context_type_ == SmoothContextType::Default) ||
+            context_type_ == SmoothContextType::Strength)
+        {
           MutableSpan<float> opacities = params.drawing.opacities_for_write();
           geometry::smooth_curve_attribute(curves.curves_range(),
                                            points_by_curve,
@@ -161,7 +172,10 @@ void SmoothOperation::on_stroke_extended(const bContext &C, const InputSample &e
                                            opacities);
           changed = true;
         }
-        if (sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_THICKNESS) {
+        if (((sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_THICKNESS) &&
+             context_type_ == SmoothContextType::Default) ||
+            context_type_ == SmoothContextType::Thickness)
+        {
           const MutableSpan<float> radii = params.drawing.radii_for_write();
           geometry::smooth_curve_attribute(curves.curves_range(),
                                            points_by_curve,
@@ -175,7 +189,9 @@ void SmoothOperation::on_stroke_extended(const bContext &C, const InputSample &e
           curves.tag_radii_changed();
           changed = true;
         }
-        if (sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_UV) {
+        if ((sculpt_mode_flag & GP_SCULPT_FLAGMODE_APPLY_UV) &&
+            context_type_ == SmoothContextType::Default)
+        {
           if (bke::SpanAttributeWriter<float> rotations =
                   attributes.lookup_or_add_for_write_span<float>("rotation",
                                                                  bke::AttrDomain::Point))
@@ -206,9 +222,11 @@ void SmoothOperation::on_stroke_done(const bContext &C)
 }
 
 std::unique_ptr<GreasePencilStrokeOperation> new_smooth_operation(
-    const BrushStrokeMode stroke_mode, const bool temp_smooth)
+    const BrushStrokeMode stroke_mode,
+    const bool temp_smooth,
+    const SmoothContextType context_type)
 {
-  return std::make_unique<SmoothOperation>(stroke_mode, temp_smooth);
+  return std::make_unique<SmoothOperation>(stroke_mode, temp_smooth, context_type);
 }
 
 }  // namespace blender::ed::sculpt_paint::greasepencil

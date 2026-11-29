@@ -40,8 +40,11 @@ void DepsgraphRelationBuilder::build_scene_camera(Scene *scene)
   if (scene->camera != nullptr) {
     build_object(scene->camera);
   }
+  if (!ELEM(scene->gn_camera_override, nullptr, scene->camera)) {
+    build_object(scene->gn_camera_override);
+  }
   for (TimeMarker &marker : scene->markers) {
-    if (!ELEM(marker.camera, nullptr, scene->camera)) {
+    if (!ELEM(marker.camera, nullptr, scene->camera, scene->gn_camera_override)) {
       build_object(marker.camera);
     }
   }

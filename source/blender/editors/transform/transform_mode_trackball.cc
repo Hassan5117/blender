@@ -8,6 +8,10 @@
 
 #include <cstdlib>
 
+#include "MEM_guardedalloc.h"
+
+#include "DNA_userdef_types.h"
+
 #include "BLI_math_matrix.h"
 #include "BLI_math_rotation.h"
 #include "BLI_math_vector.h"
@@ -34,18 +38,32 @@ namespace blender::ed::transform {
 /** \name Transform (Rotation - Trackball)
  * \{ */
 
+struct TrackballCustomData {
+  float prev_phi[2] = {0.0f, 0.0f};
+  float accum_mat[3][3] = {};
+};
+
 static void transdata_elem_trackball(const TransInfo *t,
                                      const TransDataContainer *tc,
                                      TransData *td,
                                      TransDataExtension *td_ext,
                                      const float axis[3],
                                      const float angle,
-                                     const float mat_final[3][3])
+                                     const float mat_final[3][3],
+                                     const bool accumulate)
 {
   float mat_buf[3][3];
   const float (*mat)[3] = mat_final;
   if (t->flag & T_PROP_EDIT) {
     axis_angle_normalized_to_mat3(mat_buf, axis, td->factor * angle);
+    if (accumulate) {
+      if (!td->rotmtx_init) {
+        unit_m3(td->rotmtx);
+        td->rotmtx_init = true;
+      }
+      mul_m3_m3_post(mat_buf, td->rotmtx);
+      copy_m3_m3(td->rotmtx, mat_buf);
+    }
     mat = mat_buf;
   }
   ElementRotation(t, tc, td, td_ext, mat, t->around);
@@ -65,11 +83,19 @@ static void applyTrackballValue_calc_axis_angle(const TransInfo *t,
   *r_angle = normalize_v3(r_axis);
 }
 
-static void applyTrackballValue(TransInfo *t, const float axis[3], const float angle)
+static void applyTrackballValue(TransInfo *t,
+                                const float axis[3],
+                                const float angle,
+                                const float mat_override[3][3] = nullptr,
+                                const bool accumulate = false)
 {
   float mat_final[3][3];
-
-  axis_angle_normalized_to_mat3(mat_final, axis, angle);
+  if (mat_override != nullptr) {
+    copy_m3_m3(mat_final, mat_override);
+  }
+  else {
+    axis_angle_normalized_to_mat3(mat_final, axis, angle);
+  }
 
   FOREACH_TRANS_DATA_CONTAINER (t, tc) {
     threading::parallel_for(IndexRange(tc->data_len), 1024, [&](const IndexRange range) {
@@ -79,7 +105,7 @@ static void applyTrackballValue(TransInfo *t, const float axis[3], const float a
         if (td->flag & TD_SKIP) {
           continue;
         }
-        transdata_elem_trackball(t, tc, td, td_ext, axis, angle, mat_final);
+        transdata_elem_trackball(t, tc, td, td_ext, axis, angle, mat_final, accumulate);
       }
     });
   }
@@ -125,9 +151,26 @@ static void applyTrackball(TransInfo *t)
         str + ofs, sizeof(str) - ofs, IFACE_(" Proportional size: %.2f"), t->prop_size);
   }
 
-  float axis_final[3], angle_final;
-  applyTrackballValue_calc_axis_angle(t, phi, axis_final, &angle_final);
-  applyTrackballValue(t, axis_final, angle_final);
+  if ((U.flag & USER_ACCUMULATE_TRACKBALL) != 0 && !hasNumInput(&t->num) &&
+      t->custom.mode.data != nullptr)
+  {
+    TrackballCustomData *custom = static_cast<TrackballCustomData *>(t->custom.mode.data);
+    float delta_phi[2];
+    sub_v2_v2v2(delta_phi, phi, custom->prev_phi);
+    copy_v2_v2(custom->prev_phi, phi);
+
+    float axis_delta[3], angle_delta;
+    applyTrackballValue_calc_axis_angle(t, delta_phi, axis_delta, &angle_delta);
+    float mat_delta[3][3];
+    axis_angle_normalized_to_mat3(mat_delta, axis_delta, angle_delta);
+    mul_m3_m3_pre(custom->accum_mat, mat_delta);
+    applyTrackballValue(t, axis_delta, angle_delta, custom->accum_mat, true);
+  }
+  else {
+    float axis_final[3], angle_final;
+    applyTrackballValue_calc_axis_angle(t, phi, axis_final, &angle_final);
+    applyTrackballValue(t, axis_final, angle_final);
+  }
 
   recalc_data(t);
 
@@ -138,11 +181,19 @@ static void applyTrackballMatrix(TransInfo *t, float mat_xform[4][4])
 {
   const float phi[2] = {UNPACK2(t->values_final)};
 
-  float axis_final[3], angle_final;
-  applyTrackballValue_calc_axis_angle(t, phi, axis_final, &angle_final);
-
   float mat3[3][3], mat4[4][4];
-  axis_angle_normalized_to_mat3(mat3, axis_final, angle_final);
+  if ((U.flag & USER_ACCUMULATE_TRACKBALL) != 0 && !hasNumInput(&t->num) &&
+      t->custom.mode.data != nullptr)
+  {
+    const TrackballCustomData *custom = static_cast<const TrackballCustomData *>(
+        t->custom.mode.data);
+    copy_m3_m3(mat3, custom->accum_mat);
+  }
+  else {
+    float axis_final[3], angle_final;
+    applyTrackballValue_calc_axis_angle(t, phi, axis_final, &angle_final);
+    axis_angle_normalized_to_mat3(mat3, axis_final, angle_final);
+  }
 
   copy_m4_m3(mat4, mat3);
   transform_pivot_set_m4(mat4, t->center_global);
@@ -152,6 +203,11 @@ static void applyTrackballMatrix(TransInfo *t, float mat_xform[4][4])
 static void initTrackball(TransInfo *t, wmOperator * /*op*/)
 {
   t->mode = TFM_TRACKBALL;
+
+  TrackballCustomData *custom = MEM_new<TrackballCustomData>(__func__);
+  unit_m3(custom->accum_mat);
+  t->custom.mode.data = custom;
+  t->custom.mode.use_free = true;
 
   if (transform_mode_affect_only_locations(t)) {
     WorkspaceStatus status(t->context);

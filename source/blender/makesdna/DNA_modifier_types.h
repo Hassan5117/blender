@@ -3512,6 +3512,19 @@ struct GreasePencilTextureModifierData {
   float fill_rotation = 0.0f;
   float fill_offset[2] = {0.0f, 0.0f};
   float fill_scale = 1.0f;
+  /** Random UV Offset. */
+  float rnd_uv_offset = 0.0f;
+  /** Random UV Rotation. */
+  float rnd_uv_rot = 0.0f;
+  /** Random UV Scale. */
+  float rnd_uv_scale = 0.0f;
+  /** Random Fill Offset. */
+  float rnd_fill_offset[2] = {0.0f, 0.0f};
+  /** Random Fill Rotation. */
+  float rnd_fill_rot = 0.0f;
+  /** Random Fill Scale. */
+  float rnd_fill_scale = 0.0f;
+  int seed = 0;
   /* Custom index for passes. */
   int layer_pass = 0;
   /** Texture fit options. */

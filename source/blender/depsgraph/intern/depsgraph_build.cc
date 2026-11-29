@@ -99,23 +99,26 @@ void DEG_add_scene_camera_relation(DepsNodeHandle *node_handle,
                                    eDepsObjectComponentType component,
                                    const char *description)
 {
-  if (scene->camera != nullptr) {
-    DEG_add_object_relation(node_handle, scene->camera, component, description);
-    if (scene->camera->type == OB_CAMERA) {
-      add_camera_parameters_relation(
-          node_handle, reinterpret_cast<Camera *>(scene->camera->data), description);
+  auto add_cam = [&](Object *cam_ob) {
+    if (cam_ob != nullptr) {
+      DEG_add_object_relation(node_handle, cam_ob, component, description);
+      if (cam_ob->type == OB_CAMERA) {
+        add_camera_parameters_relation(
+            node_handle, reinterpret_cast<Camera *>(cam_ob->data), description);
+      }
     }
+  };
+
+  add_cam(scene->camera);
+  if (scene->gn_camera_override != scene->camera) {
+    add_cam(scene->gn_camera_override);
   }
 
   /* Like DepsgraphNodeBuilder::build_scene_camera(), we also need to account for other cameras
    * referenced by markers. */
   for (TimeMarker &marker : scene->markers) {
-    if (!ELEM(marker.camera, nullptr, scene->camera)) {
-      DEG_add_object_relation(node_handle, marker.camera, component, description);
-      if (marker.camera->type == OB_CAMERA) {
-        add_camera_parameters_relation(
-            node_handle, reinterpret_cast<Camera *>(marker.camera->data), description);
-      }
+    if (!ELEM(marker.camera, nullptr, scene->camera, scene->gn_camera_override)) {
+      add_cam(marker.camera);
     }
   }
 }

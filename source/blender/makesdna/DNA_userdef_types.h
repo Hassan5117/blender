@@ -34,7 +34,7 @@ enum eUserPref_Flag : int {
   USER_FLAG_NUMINPUT_ADVANCED = (1 << 1),
   USER_FLAG_RECENT_SEARCHES_DISABLE = (1 << 2),
   USER_MENU_CLOSE_LEAVE = (1 << 3),
-  USER_FLAG_UNUSED_4 = (1 << 4), /* cleared */
+  USER_ACCUMULATE_TRACKBALL = (1 << 4),
   USER_TRACKBALL = (1 << 5),
   USER_FLAG_UNUSED_6 = (1 << 6), /* cleared */
   USER_FLAG_UNUSED_7 = (1 << 7), /* cleared */
@@ -850,6 +850,8 @@ struct UserDef_Experimental {
   char write_legacy_blend_file_format = 0;
   char no_data_block_packing = 0;
   char use_paint_debug = 0;
+  char disable_material_icon = 0;
+  char disable_search_on_keypress = 0;
   char SANITIZE_AFTER_HERE = {};
   /* The following options are automatically sanitized (set to 0)
    * when the release cycle is not alpha. */
@@ -861,7 +863,7 @@ struct UserDef_Experimental {
    * actually remove this flag is tracked in #158903. */
   char use_remote_asset_libraries = 1;
   char use_collection_importer = 0;
-  char _pad[4] = {};
+  char _pad[2] = {};
 };
 
 #define USER_EXPERIMENTAL_TEST(userdef, member) (((userdef)->experimental).member)
@@ -1015,6 +1017,9 @@ struct UserDef {
   float pixelsize = 1;
   /** Deprecated, for forward compatibility. */
   eUserpref_VirtualPixel virtual_pixel = {};
+  /** Goo Engine: 3D Viewport wireframe/overlay line width. */
+  float viewport_line_width = 1.0f;
+  char _pad19[4] = {};
 
   /** Console scroll-back limit. */
   int scrollback = 256;

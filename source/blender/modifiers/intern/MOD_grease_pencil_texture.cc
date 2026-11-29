@@ -6,10 +6,14 @@
  * \ingroup modifiers
  */
 
+#include <cmath>
+
 #include "BKE_attribute.hh"
+#include "BLI_hash.h"
 #include "BLI_index_range.hh"
 #include "BLI_math_base.hh"
 #include "BLI_math_matrix.hh"
+#include "BLI_rand.h"
 #include "BLI_span.hh"
 
 #include "DNA_modifier_types.h"
@@ -71,8 +75,45 @@ static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void 
   modifier::greasepencil::foreach_influence_ID_link(&tmd->influence, ob, walk, user_data);
 }
 
+struct TextureModifierRandomizer {
+  float rand_offset = 0.0f;
+
+  TextureModifierRandomizer(const GreasePencilTextureModifierData &tmd, const Object &ob)
+  {
+    const uint seed = uint(tmd.seed) + BLI_hash_string(ob.id.name + 2) +
+                      BLI_hash_string(tmd.modifier.name);
+    rand_offset = BLI_hash_int_01(seed);
+  }
+
+  float channel(const char ch, const double r) const
+  {
+    const float rand = fmodf(float(r) * 2.0f - 1.0f + rand_offset, 1.0f);
+    return fmodf(sinf(rand * 12.9898f + float(ch) * 78.233f) * 43758.5453f, 1.0f);
+  }
+
+  float value(const char ch, const int64_t curve_i, const float scale) const
+  {
+    const uint halton_primes[3] = {2, 3, 7};
+    double halton_offset[3] = {0.0, 0.0, 0.0};
+    double r[3];
+    BLI_halton_3d(halton_primes, halton_offset, int(curve_i), r);
+    return channel(ch, r[0]) * scale;
+  }
+
+  float2 vector(const char ch, const int64_t curve_i, const float2 &scale) const
+  {
+    const uint halton_primes[2] = {2, 3};
+    double halton_offset[2] = {0.0, 0.0};
+    double r[2];
+    BLI_halton_2d(halton_primes, halton_offset, int(curve_i), r);
+    return float2(channel(ch, r[0]) * scale[0], channel(ch, r[1]) * scale[1]);
+  }
+};
+
 static void write_stroke_transforms(bke::greasepencil::Drawing &drawing,
                                     const IndexMask &curves_mask,
+                                    const GreasePencilTextureModifierData &tmd,
+                                    const TextureModifierRandomizer &rng,
                                     const float offset,
                                     const float rotation,
                                     const float scale,
@@ -102,10 +143,14 @@ static void write_stroke_transforms(bke::greasepencil::Drawing &drawing,
         const Span<float> lengths = curves.evaluated_lengths_for_curve(curve_i, is_cyclic);
         const float norm = normalize_u ? math::safe_rcp(lengths.last()) : 1.0f;
 
-        u_translations.span[curve_i] += offset;
-        u_scales.span[curve_i] *= scale * norm;
+        const float loc_factor = rng.value(0, curve_i, tmd.rnd_uv_offset);
+        const float rot_factor = rng.value(1, curve_i, tmd.rnd_uv_rot);
+        const float scale_factor = rng.value(2, curve_i, tmd.rnd_uv_scale);
+
+        u_translations.span[curve_i] += offset + loc_factor;
+        u_scales.span[curve_i] *= (scale + scale_factor) * norm;
         for (const int point_i : points) {
-          rotations.span[point_i] += rotation;
+          rotations.span[point_i] += rotation + rot_factor;
         }
       },
       exec_mode::grain_size(512));
@@ -161,6 +206,8 @@ static void get_legacy_stroke_matrix(const Span<float3> positions,
 
 static void write_fill_transforms(bke::greasepencil::Drawing &drawing,
                                   const IndexMask &curves_mask,
+                                  const GreasePencilTextureModifierData &tmd,
+                                  const TextureModifierRandomizer &rng,
                                   const float2 &offset,
                                   const float rotation,
                                   const float scale)
@@ -201,6 +248,11 @@ static void write_fill_transforms(bke::greasepencil::Drawing &drawing,
       [&](int64_t curve_i) {
         const IndexRange points = curves.points_by_curve()[curve_i];
         float4x2 &texture_matrix = texture_matrices[curve_i];
+
+        const float2 loc_factor = rng.vector(0, curve_i, tmd.rnd_fill_offset);
+        const float rot_factor = rng.value(1, curve_i, tmd.rnd_fill_rot);
+        const float scale_factor = rng.value(2, curve_i, tmd.rnd_fill_scale);
+
         /* Factor out the stroke-to-layer transform part used by GPv2.
          * This may not be the same as the transform used by GPv3 for concave shapes due to a
          * simplistic normal calculation, but we want to achieve the same effect as GPv2 so have to
@@ -222,9 +274,9 @@ static void write_fill_transforms(bke::greasepencil::Drawing &drawing,
         const float legacy_uv_rotation = uv_rotation;
         const float2 legacy_uv_scale = 0.5f * uv_scale;
 
-        const float2 legacy_uv_translation_new = legacy_uv_translation + offset;
-        const float legacy_uv_rotation_new = legacy_uv_rotation + rotation;
-        const float2 legacy_uv_scale_new = legacy_uv_scale * scale;
+        const float2 legacy_uv_translation_new = legacy_uv_translation + offset + loc_factor;
+        const float legacy_uv_rotation_new = legacy_uv_rotation + rotation + rot_factor;
+        const float2 legacy_uv_scale_new = legacy_uv_scale * (scale + scale_factor);
 
         const float2 uv_translation_new =
             (rotate_by_angle(legacy_uv_translation_new, legacy_uv_rotation_new) + 0.5f) *
@@ -250,25 +302,42 @@ static void modify_curves(const GreasePencilTextureModifierData &tmd,
                           const ModifierEvalContext &ctx,
                           bke::greasepencil::Drawing &drawing)
 {
+  if (drawing.strokes().points_num() == 0) {
+    return;
+  }
+
   IndexMaskMemory mask_memory;
   const IndexMask curves_mask = modifier::greasepencil::get_filtered_stroke_mask(
       ctx.object, drawing.strokes(), tmd.influence, mask_memory);
 
+  const TextureModifierRandomizer rng(tmd, *ctx.object);
   const bool normalize_u = (tmd.fit_method == MOD_GREASE_PENCIL_TEXTURE_FIT_STROKE);
   switch (GreasePencilTextureModifierMode(tmd.mode)) {
     case MOD_GREASE_PENCIL_TEXTURE_STROKE:
-      write_stroke_transforms(
-          drawing, curves_mask, tmd.uv_offset, tmd.alignment_rotation, tmd.uv_scale, normalize_u);
+      write_stroke_transforms(drawing,
+                              curves_mask,
+                              tmd,
+                              rng,
+                              tmd.uv_offset,
+                              tmd.alignment_rotation,
+                              tmd.uv_scale,
+                              normalize_u);
       break;
     case MOD_GREASE_PENCIL_TEXTURE_FILL:
       write_fill_transforms(
-          drawing, curves_mask, tmd.fill_offset, tmd.fill_rotation, tmd.fill_scale);
+          drawing, curves_mask, tmd, rng, tmd.fill_offset, tmd.fill_rotation, tmd.fill_scale);
       break;
     case MOD_GREASE_PENCIL_TEXTURE_STROKE_AND_FILL:
-      write_stroke_transforms(
-          drawing, curves_mask, tmd.uv_offset, tmd.alignment_rotation, tmd.uv_scale, normalize_u);
+      write_stroke_transforms(drawing,
+                              curves_mask,
+                              tmd,
+                              rng,
+                              tmd.uv_offset,
+                              tmd.alignment_rotation,
+                              tmd.uv_scale,
+                              normalize_u);
       write_fill_transforms(
-          drawing, curves_mask, tmd.fill_offset, tmd.fill_rotation, tmd.fill_scale);
+          drawing, curves_mask, tmd, rng, tmd.fill_offset, tmd.fill_rotation, tmd.fill_scale);
       break;
   }
 }
@@ -327,6 +396,18 @@ static void panel_draw(const bContext *C, Panel *panel)
     col.prop(ptr, "fill_rotation", UI_ITEM_NONE, std::nullopt, ICON_NONE);
     col.prop(ptr, "fill_offset", UI_ITEM_NONE, IFACE_("Offset"), ICON_NONE);
     col.prop(ptr, "fill_scale", UI_ITEM_NONE, IFACE_("Scale"), ICON_NONE);
+  }
+
+  if (ui::Layout *random_panel = layout.panel_prop(C, ptr, "open_random_panel", IFACE_("Randomize")))
+  {
+    ui::Layout &subcol = random_panel->column(false);
+    subcol.prop(ptr, "rnd_uv_offset", UI_ITEM_NONE, IFACE_("Stroke Offset"), ICON_NONE);
+    subcol.prop(ptr, "rnd_uv_rot", UI_ITEM_NONE, IFACE_("Stroke Rotation"), ICON_NONE);
+    subcol.prop(ptr, "rnd_uv_scale", UI_ITEM_NONE, IFACE_("Stroke Scale"), ICON_NONE);
+    subcol.prop(ptr, "rnd_fill_rot", UI_ITEM_NONE, IFACE_("Fill Rot"), ICON_NONE);
+    subcol.prop(ptr, "rnd_fill_offset", UI_ITEM_NONE, IFACE_("Fill Offset"), ICON_NONE);
+    subcol.prop(ptr, "rnd_fill_scale", UI_ITEM_NONE, IFACE_("Fill Scale"), ICON_NONE);
+    subcol.prop(ptr, "seed", UI_ITEM_NONE, std::nullopt, ICON_NONE);
   }
 
   if (ui::Layout *influence_panel = layout.panel_prop(

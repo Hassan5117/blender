@@ -186,6 +186,7 @@ enum eSpaceOutliner_Filter : int {
   SO_FILTER_ID_TYPE = (1 << 19),
 
   SO_FILTER_NO_OB_GREASE_PENCIL = (1 << 20),
+  SO_FILTER_NO_BONE_FLAG = (1 << 21),
 };
 ENUM_OPERATORS(eSpaceOutliner_Filter)
 

@@ -2129,6 +2129,8 @@ enum eGPencil_Flags : char {
   GP_TOOL_FLAG_CREATE_WEIGHTS = (1 << 4),
   /** Auto-merge with last stroke. */
   GP_TOOL_FLAG_AUTOMERGE_STROKE = (1 << 5),
+  /** Automatically close newly drawn strokes. */
+  GP_TOOL_FLAG_AUTOCLOSE_STROKE = (1 << 6),
 };
 ENUM_OPERATORS(eGPencil_Flags)
 
@@ -2837,6 +2839,7 @@ struct Scene {
   struct AnimData *adt = nullptr;
 
   struct Object *camera = nullptr;
+  struct Object *gn_camera_override = nullptr;
   struct World *world = nullptr;
 
   struct Scene *set = nullptr;

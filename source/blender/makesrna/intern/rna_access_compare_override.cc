@@ -1501,9 +1501,15 @@ static bool override_apply_property_check_skip(Main *bmain,
     return false;
   }
 
-  if (!RNA_struct_is_ID(RNA_property_pointer_type(&rnaapply_ctx.ptr_dst, rnaapply_ctx.prop_dst))) {
+  StructRNA *ptr_type = RNA_property_pointer_type(&rnaapply_ctx.ptr_dst, rnaapply_ctx.prop_dst);
+  if (!RNA_struct_is_ID(ptr_type)) {
     BLI_assert(!RNA_struct_is_ID(
         RNA_property_pointer_type(&rnaapply_ctx.ptr_src, rnaapply_ctx.prop_src)));
+    return false;
+  }
+
+  /* Preserve Action pointer overrides when Resync Enforce ignores ID pointer overrides. */
+  if (RNA_type_to_ID_code(ptr_type) == ID_AC) {
     return false;
   }
 

@@ -416,6 +416,7 @@ class OBJECT_PT_visibility(ObjectButtonsPanel, Panel):
         'BLENDER_RENDER',
         'BLENDER_EEVEE',
         'BLENDER_WORKBENCH',
+        'GOO_ENGINE',
     }
 
     @classmethod

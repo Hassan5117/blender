@@ -312,7 +312,7 @@ struct [[host_shared]] ThemeSizes {
 
   float checker;
   float vertex_gpencil;
-  float _pad1;
+  float viewport_line;
   float _pad2;
 };
 

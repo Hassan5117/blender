@@ -783,7 +783,7 @@ void DepsgraphNodeBuilder::build_object(int base_index,
   /* NOTE: Scene is nullptr when building dependency graph for render pipeline.
    * Probably need to assign that to something non-nullptr, but then the logic here will still be
    * somewhat weird. */
-  if (scene_ != nullptr && object == scene_->camera) {
+  if (scene_ != nullptr && ELEM(object, scene_->camera, scene_->gn_camera_override)) {
     id_node->is_visible_on_build = true;
   }
   else {
@@ -2106,6 +2106,9 @@ void DepsgraphNodeBuilder::build_nodetree(bNodeTree *ntree)
       if (node_scene->camera != nullptr) {
         /* TODO(sergey): Use visibility of owner of the node tree. */
         build_object(-1, node_scene->camera, DEG_ID_LINKED_INDIRECTLY, true);
+      }
+      if (!ELEM(node_scene->gn_camera_override, nullptr, node_scene->camera)) {
+        build_object(-1, node_scene->gn_camera_override, DEG_ID_LINKED_INDIRECTLY, true);
       }
     }
     else if (id_type == ID_TXT) {

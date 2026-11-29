@@ -178,6 +178,7 @@ class VIEW3D_HT_tool_header(Header):
             sub.prop(ob, "use_mesh_mirror_x", text="X", toggle=True)
             sub.prop(ob, "use_mesh_mirror_y", text="Y", toggle=True)
             sub.prop(ob, "use_mesh_mirror_z", text="Z", toggle=True)
+            sub.prop(ob.data, "use_mirror_topology", text="T", toggle=True)
             if mode_string == 'EDIT_MESH':
                 layout.prop(tool_settings, "use_mesh_automerge", text="")
             elif mode_string == 'PAINT_WEIGHT':
@@ -255,6 +256,7 @@ class VIEW3D_HT_tool_header(Header):
         if mode_string == 'PAINT_GREASE_PENCIL':
             layout.prop(tool_settings, "use_gpencil_draw_additive", text="", icon='FREEZE')
             layout.prop(tool_settings, "use_gpencil_automerge_strokes", text="")
+            layout.prop(tool_settings, "use_gpencil_autoclose_strokes", text="")
             layout.prop(tool_settings, "use_gpencil_weight_data_add", text="", icon='WPAINT_HLT')
             layout.prop(tool_settings, "use_gpencil_draw_onback", text="", icon='MOD_OPACITY')
 
@@ -4373,6 +4375,7 @@ class VIEW3D_MT_pose_constraints(Menu):
         layout.operator("pose.constraint_add_with_targets", text="Add (with Targets)...")
         layout.operator("pose.constraints_copy")
         layout.operator("pose.constraints_clear")
+        layout.operator("pose.constraints_merge")
 
 
 class VIEW3D_MT_pose_names(Menu):

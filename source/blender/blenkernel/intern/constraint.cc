@@ -2174,6 +2174,10 @@ static void rotlike_evaluate(bConstraint *con,
         BLI_assert(false);
     }
 
+    if (data->flag & ROTLIKE_INVERT_ALL) {
+      invert_m3(newrot);
+    }
+
     loc_rot_size_to_mat4(cob->matrix, loc, newrot, size);
   }
 }

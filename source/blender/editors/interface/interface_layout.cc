@@ -6043,7 +6043,9 @@ void menutype_draw(bContext *C, MenuType *mt, Layout *layout)
   }
 
   Block *block = layout->block();
-  if (flag_is_set(mt->flag, MenuTypeFlag::SearchOnKeyPress)) {
+  if (flag_is_set(mt->flag, MenuTypeFlag::SearchOnKeyPress) &&
+      !U.experimental.disable_search_on_keypress)
+  {
     block_flag_enable(block, BLOCK_NO_ACCELERATOR_KEYS);
   }
   if (mt->listener) {

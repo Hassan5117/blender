@@ -1912,6 +1912,7 @@ struct StampDataCustomField {
 
 struct StampData {
   char file[512];
+  char filename[512];
   char note[512];
   char date[512];
   char marker[512];
@@ -1949,11 +1950,16 @@ static void stampdata(
   if (scene->r.stamp & R_STAMP_FILENAME) {
     const char *blendfile_path = BKE_main_blendfile_path_from_global();
     SNPRINTF_UTF8(stamp_data->file,
+                  do_prefix ? "Path %s" : "%s",
+                  (blendfile_path[0] != '\0') ? blendfile_path : "<unsaved>");
+    const char *filename = BLI_path_basename(blendfile_path);
+    SNPRINTF_UTF8(stamp_data->filename,
                   do_prefix ? "File %s" : "%s",
-                  (blendfile_path[0] != '\0') ? blendfile_path : "<untitled>");
+                  (filename[0] != '\0') ? filename : "<untitled>");
   }
   else {
     stamp_data->file[0] = '\0';
+    stamp_data->filename[0] = '\0';
   }
 
   if (scene->r.stamp & R_STAMP_NOTE) {
@@ -2128,10 +2134,17 @@ static void stampdata_from_template(StampData *stamp_data,
                                     bool do_prefix)
 {
   if (scene->r.stamp & R_STAMP_FILENAME) {
-    SNPRINTF_UTF8(stamp_data->file, do_prefix ? "File %s" : "%s", stamp_data_template->file);
+    SNPRINTF_UTF8(stamp_data->file, do_prefix ? "Path %s" : "%s", stamp_data_template->file);
+    const char *filename = (stamp_data_template->filename[0] != '\0') ?
+                               stamp_data_template->filename :
+                               BLI_path_basename(stamp_data_template->file);
+    SNPRINTF_UTF8(stamp_data->filename,
+                  do_prefix ? "File %s" : "%s",
+                  (filename[0] != '\0') ? filename : "<untitled>");
   }
   else {
     stamp_data->file[0] = '\0';
+    stamp_data->filename[0] = '\0';
   }
   if (scene->r.stamp & R_STAMP_NOTE) {
     STRNCPY_UTF8(stamp_data->note, stamp_data_template->note);
@@ -2296,8 +2309,28 @@ void BKE_image_stamp_buf(Scene *scene,
   IMB_colormanagement_srgb_to_scene_linear_v3(bg_stamp, scene->r.bg_stamp);
   bg_stamp[3] = scene->r.bg_stamp[3];
 
-  if (TEXT_SIZE_CHECK(stamp_data.file, w, h)) {
+  if (TEXT_SIZE_CHECK(stamp_data.filename, w, h)) {
     /* Top left corner */
+    y -= h;
+
+    /* also a little of space to the background. */
+    IMB_rectfill_area(ibuf,
+                      bg_stamp,
+                      x - BUFF_MARGIN_X,
+                      y - BUFF_MARGIN_Y,
+                      w + BUFF_MARGIN_X,
+                      y + h + BUFF_MARGIN_Y);
+
+    /* and draw the text. */
+    BLF_position(mono, x, y + y_ofs, 0.0);
+    BLF_draw_buffer(mono, stamp_data.filename, sizeof(stamp_data.filename));
+
+    /* the extra pixel for background. */
+    y -= BUFF_MARGIN_Y * 2;
+  }
+
+  if (TEXT_SIZE_CHECK(stamp_data.file, w, h)) {
+    /* Top left corner, below Filename */
     y -= h;
 
     /* also a little of space to the background. */

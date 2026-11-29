@@ -1804,6 +1804,10 @@ void blo_do_versions_userdef(UserDef *userdef)
    * \note Keep this message at the bottom of the function.
    */
 
+  if (userdef->viewport_line_width < 1.0f) {
+    userdef->viewport_line_width = 1.0f;
+  }
+
   for (bTheme &btheme : userdef->themes) {
     do_versions_theme(userdef, &btheme);
   }
