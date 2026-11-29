@@ -1056,10 +1056,13 @@ static void scene_foreach_cache(ID *id,
   {
     IDCacheKey key;
     key.id_session_uid = id->session_uid;
-    /* Preserve baked Goo light cache across global undo steps. */
+    /* Preserve baked Goo light cache across global undo steps and .blend file loads. */
     key.identifier = offsetof(Scene, eevee) + offsetof(SceneEEVEE, light_cache_data);
-    function_callback(
-        id, &key, reinterpret_cast<void **>(&scene->eevee.light_cache_data), 0, user_data);
+    function_callback(id,
+                      &key,
+                      reinterpret_cast<void **>(&scene->eevee.light_cache_data),
+                      IDTYPE_CACHE_CB_FLAGS_PERSISTENT,
+                      user_data);
   }
 }
 

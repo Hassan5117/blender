@@ -6,6 +6,7 @@
  * \ingroup bke
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 
@@ -454,7 +455,7 @@ LightCache *BKE_lightcache_create(int cube_len, int grid_len, int mips_len)
   lcache->grid_len = grid_len;
   lcache->mips_len = mips_len;
   if (mips_len > 0) {
-    lcache->cube_mips = MEM_new_array_zeroed<LightCacheTexture>(size_t(mips_len), __func__);
+    lcache->cube_mips = MEM_new_array<LightCacheTexture>(size_t(mips_len), __func__);
   }
   g_lightcache_revision.fetch_add(1, std::memory_order_relaxed);
   return lcache;
@@ -478,8 +479,7 @@ LightCache *BKE_lightcache_copy(const LightCache *src_cache)
   lightcache_texture_copy(dst->cube_tx, src_cache->cube_tx);
 
   if (src_cache->cube_mips != nullptr && src_cache->mips_len > 0) {
-    dst->cube_mips = MEM_new_array_zeroed<LightCacheTexture>(size_t(src_cache->mips_len),
-                                                             __func__);
+    dst->cube_mips = MEM_new_array<LightCacheTexture>(size_t(src_cache->mips_len), __func__);
     for (int i = 0; i < src_cache->mips_len; i++) {
       lightcache_texture_copy(dst->cube_mips[i], src_cache->cube_mips[i]);
     }
@@ -489,16 +489,12 @@ LightCache *BKE_lightcache_copy(const LightCache *src_cache)
   }
 
   if (src_cache->cube_data != nullptr && src_cache->cube_len > 0) {
-    dst->cube_data = MEM_new_array_uninitialized<LightProbeCache>(size_t(src_cache->cube_len),
-                                                                  __func__);
-    std::memcpy(
-        dst->cube_data, src_cache->cube_data, size_t(src_cache->cube_len) * sizeof(LightProbeCache));
+    dst->cube_data = MEM_new_array<LightProbeCache>(size_t(src_cache->cube_len), __func__);
+    std::copy_n(src_cache->cube_data, src_cache->cube_len, dst->cube_data);
   }
   if (src_cache->grid_data != nullptr && src_cache->grid_len > 0) {
-    dst->grid_data = MEM_new_array_uninitialized<LightGridCache>(size_t(src_cache->grid_len),
-                                                                 __func__);
-    std::memcpy(
-        dst->grid_data, src_cache->grid_data, size_t(src_cache->grid_len) * sizeof(LightGridCache));
+    dst->grid_data = MEM_new_array<LightGridCache>(size_t(src_cache->grid_len), __func__);
+    std::copy_n(src_cache->grid_data, src_cache->grid_len, dst->grid_data);
   }
 
   g_lightcache_revision.fetch_add(1, std::memory_order_relaxed);
