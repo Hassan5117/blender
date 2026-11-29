@@ -202,6 +202,7 @@ inline bool operator!=(const FilmData &a, const FilmData &b)
 static eViewLayerEEVEEPassType enabled_passes(const ViewLayer *view_layer)
 {
   eViewLayerEEVEEPassType result = eViewLayerEEVEEPassType(view_layer->eevee.render_passes);
+  result &= ~(EEVEE_RENDER_PASS_UNUSED_8 | EEVEE_RENDER_PASS_BLOOM);
 
   /* We enforce the use of combined pass to be compliant with Cycles and EEVEE-Legacy (#122188). */
   result |= EEVEE_RENDER_PASS_COMBINED;
@@ -340,7 +341,7 @@ void Film::init(const int2 &extent, const rcti *output_rect)
     enabled_passes_ = with_light_pass_color_dependencies(enabled_passes_);
 
     /* Filter obsolete passes. */
-    enabled_passes_ &= ~(EEVEE_RENDER_PASS_UNUSED_8 | EEVEE_RENDER_PASS_UNUSED_14);
+    enabled_passes_ &= ~(EEVEE_RENDER_PASS_UNUSED_8 | EEVEE_RENDER_PASS_BLOOM);
 
     if (scene.r.mode & R_MBLUR) {
       /* Disable motion vector pass if motion blur is enabled. */

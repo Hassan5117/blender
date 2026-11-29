@@ -47,7 +47,7 @@ float goo_vol_shadow_map(GooLightData ld, float3 P)
       }
     }
   }
-  else if (light_type == GOO_LIGHT_SPOT) {
+  else if (light_type == GOO_LIGHT_SPOT || light_type == GOO_LIGHT_AREA) {
     slice = shadow_start;
     clip = goo_shadow_buf.slices[slice].vp * float4(P, 1.0f);
   }
@@ -160,6 +160,9 @@ void main()
 
     for (int i = 0; i < goo_light_buf.light_count; i++) {
       GooLightData ld = goo_light_buf.lights[i];
+      if (abs(ld.extra.w) <= 1e-6f) {
+        continue;
+      }
       int light_type = int(ld.position_type.w + 0.5f);
       float3 L;
       float att = 1.0f;
@@ -176,6 +179,12 @@ void main()
         float denom = max(dist_sqr, radius * radius);
         L = to_light / light_dist;
         att = 1.0f / denom;
+        if (ld.contact_shadow.w > 0.0f) {
+          float factor = dist_sqr * ld.contact_shadow.w;
+          float fac = max(1.0f - factor * factor, 0.0f);
+          fac = min(fac, 1.0f);
+          att *= fac * fac;
+        }
         if (light_type == GOO_LIGHT_SPOT) {
           float cos_angle = dot(-L, ld.direction_spot_cos.xyz);
           float spot_att = clamp(
@@ -199,7 +208,7 @@ void main()
       float3 vol_trans = do_vol_shadows ? goo_vol_self_shadow(P, L, light_dist, noise.x) :
                                           float3(1.0f);
       float phase = goo_phase_hg(dot(-L, V), g);
-      float3 contrib = ld.color_energy.rgb * ld.spot_shadow.w * att * vis * vol_trans * phase;
+      float3 contrib = ld.color_energy.rgb * ld.extra.w * att * vis * vol_trans * phase;
       if (light_clamp > 0.0f) {
         float lum = max(contrib.r, max(contrib.g, contrib.b));
         if (lum > light_clamp) {

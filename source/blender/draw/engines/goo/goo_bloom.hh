@@ -73,6 +73,7 @@ class Bloom {
   PassSimple downsample_ps_ = {"Bloom Downsample"};
   PassSimple upsample_ps_ = {"Bloom Upsample"};
   PassSimple resolve_ps_ = {"Bloom Resolve"};
+  PassSimple resolve_only_ps_ = {"Bloom Resolve Only"};
 
  public:
   /** Read settings from the (evaluated) scene. Equivalent of `EEVEE_bloom_init`. */
@@ -80,10 +81,15 @@ class Bloom {
   /** Build passes. Equivalent of `EEVEE_bloom_cache_init`. */
   void sync();
   /**
-   * Run the bloom chain on `source_tx` and write `source + bloom` into `target_fb`.
+   * Run the bloom chain on `source_tx` and write `source + bloom` into `target_fb`,
+   * optionally also writing the isolated bloom pass into `bloom_pass_fb`.
    * Equivalent of `EEVEE_bloom_draw`.
    */
-  void render(Manager &manager, View &view, gpu::Texture *source_tx, gpu::FrameBuffer *target_fb);
+  void render(Manager &manager,
+              View &view,
+              gpu::Texture *source_tx,
+              gpu::FrameBuffer *target_fb,
+              gpu::FrameBuffer *bloom_pass_fb = nullptr);
 
   bool enabled() const
   {

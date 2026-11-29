@@ -169,7 +169,7 @@ static void codegen_callback(void * /*thunk*/, GPUMaterial *gpumat, GPUCodegenOu
 
   /* WORKAROUND (same as EEVEE): object attributes come from the draw manager SSBO. */
   if (GPU_material_uniform_attributes(gpumat) != nullptr) {
-    if (!is_volume) {
+    if (!is_volume && !is_world) {
       info.additional_info("draw_object_attributes");
     }
     for (auto &resource_info : info.batch_resources_) {

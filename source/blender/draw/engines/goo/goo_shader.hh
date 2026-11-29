@@ -46,6 +46,9 @@ class ShaderModule {
   gpu::StaticShader pass_accum = {"goo_pass_accum"};
   gpu::StaticShader cryptomatte_sort = {"goo_cryptomatte_sort"};
   gpu::StaticShader pass_display = {"goo_pass_display"};
+  gpu::StaticShader pass_export_color = {"goo_pass_export_color"};
+  gpu::StaticShader pass_export_value = {"goo_pass_export_value"};
+  gpu::StaticShader pass_export_2d = {"goo_pass_export_2d"};
 
   /* Indirect IBL, Light Probes, Color/Hi-Z Pyramids, and SSR. */
   gpu::StaticShader env_remap = {"goo_env_remap"};

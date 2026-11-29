@@ -811,6 +811,7 @@ set(GLSL_SRC
   engines/goo/shaders/goo_fullscreen_vert.glsl
   engines/goo/shaders/goo_geom_types_lib.glsl
   engines/goo/shaders/goo_gtao_lib.glsl
+  engines/goo/shaders/goo_ltc_lib.glsl
   engines/goo/shaders/goo_hiz_copy_comp.glsl
   engines/goo/shaders/goo_hiz_downsample_comp.glsl
   engines/goo/shaders/goo_material_curves_frag.glsl
@@ -837,6 +838,7 @@ set(GLSL_SRC
   engines/goo/shaders/goo_octahedral_lib.glsl
   engines/goo/shaders/goo_pass_accum_comp.glsl
   engines/goo/shaders/goo_pass_display_frag.glsl
+  engines/goo/shaders/goo_pass_export_comp.glsl
   engines/goo/shaders/goo_probe_lib.glsl
   engines/goo/shaders/goo_shadow_curves_vert.glsl
   engines/goo/shaders/goo_shadow_frag.glsl

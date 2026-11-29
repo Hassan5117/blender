@@ -1253,6 +1253,7 @@ class RENDER_PT_goo_shadows(RenderButtonsPanel, Panel):
         layout.active = props.use_shadows
         col = layout.column()
         col.prop(props, "shadow_resolution_scale", text="Resolution Scale")
+        col.prop(props, "use_soft_shadows", text="Soft Shadows")
 
 
 class RENDER_PT_goo_ambient_occlusion(RenderButtonsPanel, Panel):

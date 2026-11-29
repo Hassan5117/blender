@@ -37,9 +37,19 @@ using namespace draw;
 class LightModule {
  private:
   struct ShadowRenderSlice {
-    int layer;
-    float4x4 viewmat;
-    float4x4 winmat;
+    int layer = 0;
+    int light_type = GOO_LIGHT_SPOT;
+    bool is_area_rect = false;
+    float3 base_eye = float3(0.0f);
+    float3 axis_x = float3(1.0f, 0.0f, 0.0f);
+    float3 axis_y = float3(0.0f, 1.0f, 0.0f);
+    float3 axis_z = float3(0.0f, 0.0f, 1.0f);
+    float3 focus = float3(0.0f);
+    float jitter_scale = 0.0f;
+    float jitter_size_y = 0.0f;
+    float depth_half = 0.0f;
+    float4x4 viewmat = float4x4::identity();
+    float4x4 winmat = float4x4::identity();
   };
 
   UniformBuffer<GooLightBlock> light_buf_ = {"GooLightBlock"};
@@ -62,6 +72,8 @@ class LightModule {
   Map<GPUMaterial *, PassMain::Sub *> shadow_mat_subs_;
 
   bool use_shadows_ = true;
+  bool soft_shadows_ = false;
+  bool has_hashed_shadow_casters_ = false;
   int shadow_res_ = GOO_SHADOW_RES;
   Vector<ShadowRenderSlice> render_slices_;
 
@@ -92,10 +104,16 @@ class LightModule {
   void end_sync();
 
   /** Render all shadow slices into `shadow_tx_` and `shadow_id_tx_`. */
-  void render_shadows(Manager &manager);
+  void render_shadows(Manager &manager, int sample_index = 0, float2 sample_rand = float2(0.0f));
 
   /** Update per-sample TAA & film parameters inside the lighting UBO before rendering a sample. */
   void set_sample_params(int sample_index, float2 sample_rand, bool film_transparent);
+
+  bool needs_per_sample_shadows() const
+  {
+    return use_shadows_ && !render_slices_.is_empty() &&
+           (soft_shadows_ || has_hashed_shadow_casters_);
+  }
 
   gpu::UniformBuf *light_buf()
   {

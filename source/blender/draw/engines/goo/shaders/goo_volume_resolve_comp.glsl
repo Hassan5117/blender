@@ -50,6 +50,6 @@ void main()
   float4 cur = imageLoadFast(color_img, texel);
   float3 new_rgb = cur.rgb * trans + in_scat;
   float avg_t = saturate((trans.r + trans.g + trans.b) * (1.0f / 3.0f));
-  float new_a = max(cur.a, 1.0f - avg_t);
+  float new_a = saturate(cur.a * avg_t + (1.0f - avg_t));
   imageStoreFast(color_img, texel, float4(new_rgb, new_a));
 }

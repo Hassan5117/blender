@@ -108,15 +108,17 @@ void Bloom::sync()
   pass_setup(upsample_ps_, sh.bloom_upsample_hq.get(), true, false, false);
   pass_setup(blit_ps_, sh.bloom_blit_hq.get(), false, false, false);
   pass_setup(resolve_ps_, sh.bloom_resolve_hq.get(), true, true, true);
+  pass_setup(resolve_only_ps_, sh.bloom_resolve_hq.get(), true, true, false);
   UNUSED_VARS(use_highres);
 }
 
 void Bloom::render(Manager &manager,
                    View &view,
                    gpu::Texture *source_tx,
-                   gpu::FrameBuffer *target_fb)
+                   gpu::FrameBuffer *target_fb,
+                   gpu::FrameBuffer *bloom_pass_fb)
 {
-  if (!enabled_ || source_tx == nullptr || target_fb == nullptr) {
+  if (!enabled_ || source_tx == nullptr || (target_fb == nullptr && bloom_pass_fb == nullptr)) {
     return;
   }
 
@@ -167,8 +169,14 @@ void Bloom::render(Manager &manager,
   unf_source_texel_size_ = downsample_texel_size_[0];
   unf_source_tx_ = last;
   unf_base_tx_ = source_tx;
-  GPU_framebuffer_bind(target_fb);
-  manager.submit(resolve_ps_, view);
+  if (target_fb != nullptr) {
+    GPU_framebuffer_bind(target_fb);
+    manager.submit(resolve_ps_, view);
+  }
+  if (bloom_pass_fb != nullptr) {
+    GPU_framebuffer_bind(bloom_pass_fb);
+    manager.submit(resolve_only_ps_, view);
+  }
 
   /* Release transient textures back to the pool. */
   blit_tx_.release();

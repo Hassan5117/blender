@@ -205,7 +205,12 @@ class DATA_PT_EEVEE_light_shadow(DataButtonsPanel, Panel):
                 row.prop(light, "use_absolute_resolution", text="", icon='DRIVER_DISTANCE')
         else:
             col = layout.column()
-            if light.type != 'SUN':
+            if light.type == 'SUN':
+                col.prop(light, "shadow_cascade_count", text="Cascades")
+                col.prop(light, "shadow_cascade_fade", text="Fade")
+                col.prop(light, "shadow_cascade_max_distance", text="Max Distance")
+                col.prop(light, "shadow_cascade_exponent", text="Distribution")
+            else:
                 col.prop(light, "shadow_buffer_clip_start", text="Clip Start")
 
 

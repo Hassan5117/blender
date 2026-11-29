@@ -600,6 +600,14 @@ static Scene *preview_prepare_scene(
           }
           else if (base.object->type == OB_LAMP) {
             base.flag |= BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT;
+            if (id_type == ID_MA && base.object->data != nullptr &&
+                GS(base.object->data->name) == ID_LA)
+            {
+              Light *preview_la = id_cast<Light *>(base.object->data);
+              for (int lg_idx = 0; lg_idx < 4; lg_idx++) {
+                preview_la->light_group_bits[lg_idx] = -1;
+              }
+            }
           }
         }
       }

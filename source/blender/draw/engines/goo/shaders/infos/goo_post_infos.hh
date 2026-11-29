@@ -19,6 +19,9 @@
 #  define STEP_ACCUM
 #  define STEP_BLEND
 #  define STEP_REPROJECT
+#  define GOO_EXPORT_COLOR
+#  define GOO_EXPORT_VALUE
+#  define GOO_EXPORT_2D
 #endif
 
 #include "goo_defines.hh"
@@ -138,5 +141,37 @@ PUSH_CONSTANT(float, depth_scale)
 FRAGMENT_OUT(0, float4, out_color)
 ADDITIONAL_INFO(goo_fullscreen)
 FRAGMENT_SOURCE("goo_pass_display_frag.glsl")
+DO_STATIC_COMPILATION()
+GPU_SHADER_CREATE_END()
+
+GPU_SHADER_CREATE_INFO(goo_pass_export_color)
+LOCAL_GROUP_SIZE(8, 8, 1)
+DEFINE("GOO_EXPORT_COLOR")
+SAMPLER(0, sampler2DArray, src_tx)
+IMAGE(0, SFLOAT_32_32_32_32, write, image2D, dst_img)
+PUSH_CONSTANT(int2, output_extent)
+PUSH_CONSTANT(int, src_layer)
+COMPUTE_SOURCE("goo_pass_export_comp.glsl")
+DO_STATIC_COMPILATION()
+GPU_SHADER_CREATE_END()
+
+GPU_SHADER_CREATE_INFO(goo_pass_export_value)
+LOCAL_GROUP_SIZE(8, 8, 1)
+DEFINE("GOO_EXPORT_VALUE")
+SAMPLER(0, sampler2DArray, src_tx)
+IMAGE(0, SFLOAT_32, write, image2D, dst_img)
+PUSH_CONSTANT(int2, output_extent)
+PUSH_CONSTANT(int, src_layer)
+COMPUTE_SOURCE("goo_pass_export_comp.glsl")
+DO_STATIC_COMPILATION()
+GPU_SHADER_CREATE_END()
+
+GPU_SHADER_CREATE_INFO(goo_pass_export_2d)
+LOCAL_GROUP_SIZE(8, 8, 1)
+DEFINE("GOO_EXPORT_2D")
+SAMPLER(0, sampler2D, src_2d_tx)
+IMAGE(0, SFLOAT_32_32_32_32, write, image2D, dst_img)
+PUSH_CONSTANT(int2, output_extent)
+COMPUTE_SOURCE("goo_pass_export_comp.glsl")
 DO_STATIC_COMPILATION()
 GPU_SHADER_CREATE_END()

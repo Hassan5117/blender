@@ -38,6 +38,7 @@ SHADER_LIBRARY_CREATE_INFO(draw_view)
 #include "eevee_utility_tx.bsl.hh"
 #include "goo_defines.hh"
 #include "goo_gtao_lib.glsl"
+#include "goo_ltc_lib.glsl"
 #include "goo_probe_lib.glsl"
 #include "gpu_shader_codegen_lib.glsl"
 #include "gpu_shader_math_base_lib.glsl"
@@ -320,6 +321,7 @@ float4 attr_load_color_post(float4 attr)
 
 float4 attr_load_uniform(float4 /*attr*/, const uint attr_hash)
 {
+#if defined(OBATTR_LIB) && !defined(MAT_GEOM_WORLD)
   const auto &attrs_buf = buffer_get(draw_object_attributes, drw_attrs);
 
   ObjectInfos infos = object_infos_get();
@@ -330,13 +332,14 @@ float4 attr_load_uniform(float4 /*attr*/, const uint attr_hash)
       return float4(attr.data_x, attr.data_y, attr.data_z, attr.data_w);
     }
   }
+#endif
   return float4(0.0f);
 }
 
 void scene_time_uniforms(float &seconds, float &frame)
 {
-  seconds = 0.0f;
-  frame = 0.0f;
+  seconds = goo_light_buf.scene_time.x;
+  frame = goo_light_buf.scene_time.y;
 }
 
 /** \} */
@@ -556,6 +559,7 @@ float goo_light_shadow(GooLightData ld, float3 P, float3 N, int shadow_id_mode)
   int light_type = int(ld.position_type.w + 0.5f);
 
   if (light_type == GOO_LIGHT_SUN) {
+    float fade_w = saturate(ld.shape_cascade.y) * 0.2f;
     for (int c = 0; c < shadow_count; c++) {
       GooShadowSlice s = goo_shadow_buf.slices[shadow_start + c];
       float4 clip = s.vp * float4(P + N * s.params.x, 1.0f);
@@ -564,14 +568,22 @@ float goo_light_shadow(GooLightData ld, float3 P, float3 N, int shadow_id_mode)
         if (coord.x >= 0.02f && coord.x <= 0.98f && coord.y >= 0.02f && coord.y <= 0.98f &&
             coord.z >= 0.0f && coord.z <= 1.0f)
         {
-          return goo_shadow_pcf(shadow_start + c, P, N, shadow_id_mode);
+          float vis_cur = goo_shadow_pcf(shadow_start + c, P, N, shadow_id_mode);
+          if (fade_w > 1e-4f && c + 1 < shadow_count) {
+            float edge = min(min(coord.x, 1.0f - coord.x), min(coord.y, 1.0f - coord.y));
+            if (edge < 0.02f + fade_w) {
+              float vis_next = goo_shadow_pcf(shadow_start + c + 1, P, N, shadow_id_mode);
+              return mix(vis_next, vis_cur, saturate((edge - 0.02f) / fade_w));
+            }
+          }
+          return vis_cur;
         }
       }
     }
     return 1.0f;
   }
 
-  if (light_type == GOO_LIGHT_SPOT) {
+  if (light_type == GOO_LIGHT_SPOT || light_type == GOO_LIGHT_AREA) {
     return goo_shadow_pcf(shadow_start, P, N, shadow_id_mode);
   }
 
@@ -614,7 +626,7 @@ void goo_eval_light_unshadowed(int i, float3 P, float &attenuation, float3 &L)
     float radius = max(0.05f, ld.color_energy.a);
     float denom = max(dist_sqr, radius * radius);
     L = to_light * inversesqrt(max(1e-6f, dist_sqr));
-    attenuation = 1.0f / denom;
+    attenuation = goo_distance_attenuation(dist_sqr, ld.contact_shadow.w) / denom;
     if (light_type == GOO_LIGHT_SPOT) {
       float cos_angle = dot(-L, ld.direction_spot_cos.xyz);
       float spot_att = clamp((cos_angle - ld.direction_spot_cos.w) * ld.spot_shadow.x, 0.0f, 1.0f);
@@ -791,8 +803,9 @@ float goo_eval_shadow_pass(float3 P, float3 N)
     goo_eval_light_shadowed(i, P, n_n, att_unshadowed, vis, L);
     float ndotl = max(0.0f, dot(n_n, L));
     if (att_unshadowed > 0.0f && ndotl > 0.0f) {
-      float light_fac = max(ld.color_energy.r, max(ld.color_energy.g, ld.color_energy.b)) *
-                        ld.spot_shadow.w * att_unshadowed * ndotl;
+      float light_fac = max(abs(ld.color_energy.r),
+                            max(abs(ld.color_energy.g), abs(ld.color_energy.b))) *
+                        abs(ld.spot_shadow.w) * att_unshadowed * ndotl;
       sum += vis * light_fac;
       weight += light_fac;
     }
@@ -804,10 +817,10 @@ float goo_eval_shadow_pass(float3 P, float3 N)
 float3 goo_diffuse_light(float3 N, float3 P, float3 albedo)
 {
   N = safe_normalize(N);
+  float3 V = drw_world_incident_vector(P);
   float3 bent_n = N;
   float ao = goo_gtao_eval_vis_bent(N, albedo, true, bent_n);
 #ifdef GOO_INDIRECT_READ
-  float3 V = drw_world_incident_vector(P);
   float3 indirect = goo_eval_diffuse_indirect(P, bent_n, V);
 #else
   float3 indirect = goo_light_buf.world_ambient.rgb;
@@ -818,22 +831,23 @@ float3 goo_diffuse_light(float3 N, float3 P, float3 albedo)
     if (!goo_light_group_match(ld.light_group_bits, goo_light_groups)) {
       continue;
     }
-    float att_unshadowed;
-    float vis;
-    float3 L;
-    goo_eval_light_shadowed(i, P, N, att_unshadowed, vis, L);
-    float ndotl = max(0.0f, dot(N, L));
-    if (att_unshadowed > 0.0f && ndotl > 0.0f) {
-      float light_fac = max(ld.color_energy.r, max(ld.color_energy.g, ld.color_energy.b)) *
-                        ld.spot_shadow.w * att_unshadowed * ndotl;
+    float ltc_diff = goo_ltc_diffuse(ld, P, N, V);
+    if (ltc_diff > 0.0f) {
+      float vis = 1.0f;
+      if (goo_light_group_match(ld.light_group_bits, goo_light_group_shadows)) {
+        int shadow_id_mode = ((goo_material_flags & GOO_MAT_FLAG_CHECK_SHADOW_ID) != 0) ? 1 : 0;
+        vis = goo_light_shadow(ld, P, N, shadow_id_mode);
+        vis *= goo_contact_shadow(ld, P, vis);
+      }
+      float light_fac = max(abs(ld.color_energy.r),
+                            max(abs(ld.color_energy.g), abs(ld.color_energy.b))) *
+                        abs(ld.spot_shadow.w) * ltc_diff;
       g_goo_shadow_sum += vis * light_fac;
       g_goo_shadow_weight += light_fac;
-      float att = att_unshadowed * vis;
-      float3 radiance = ld.color_energy.rgb * ld.spot_shadow.w;
-      light += radiance * att * ndotl * (1.0f / 3.14159265f);
+      light += ld.color_energy.rgb * ld.spot_shadow.w * ltc_diff * vis;
     }
   }
-  return light;
+  return max(light, float3(0.0f));
 }
 
 float3 goo_specular_light_ex(float3 N,
@@ -845,7 +859,6 @@ float3 goo_specular_light_ex(float3 N,
 {
   N = safe_normalize(N);
   float3 V = drw_world_incident_vector(P);
-  float shininess = mix(512.0f, 2.0f, clamp(roughness, 0.0f, 1.0f));
   float3 bent_n = N;
   out_ao = goo_gtao_eval_vis_bent(N, float3(0.5f), true, bent_n);
 #ifdef GOO_INDIRECT_READ
@@ -860,26 +873,23 @@ float3 goo_specular_light_ex(float3 N,
     if (!goo_light_group_match(ld.light_group_bits, goo_light_groups)) {
       continue;
     }
-    float att_unshadowed;
-    float vis;
-    float3 L;
-    goo_eval_light_shadowed(i, P, N, att_unshadowed, vis, L);
-    float ndotl = max(0.0f, dot(N, L));
-    if (att_unshadowed > 0.0f && ndotl > 0.0f) {
-      float light_fac = max(ld.color_energy.r, max(ld.color_energy.g, ld.color_energy.b)) *
-                        ld.spot_shadow.w * att_unshadowed * ndotl;
+    float ltc_spec = goo_ltc_specular(ld, P, N, V, roughness);
+    if (ltc_spec > 0.0f) {
+      float vis = 1.0f;
+      if (goo_light_group_match(ld.light_group_bits, goo_light_group_shadows)) {
+        int shadow_id_mode = ((goo_material_flags & GOO_MAT_FLAG_CHECK_SHADOW_ID) != 0) ? 1 : 0;
+        vis = goo_light_shadow(ld, P, N, shadow_id_mode);
+        vis *= goo_contact_shadow(ld, P, vis);
+      }
+      float light_fac = max(abs(ld.color_energy.r),
+                            max(abs(ld.color_energy.g), abs(ld.color_energy.b))) *
+                        abs(ld.extra.x) * ltc_spec;
       g_goo_shadow_sum += vis * light_fac;
       g_goo_shadow_weight += light_fac;
-      float att = att_unshadowed * vis;
-      float3 H = safe_normalize(L + V);
-      float ndoth = max(0.0f, dot(N, H));
-      float spec = (ndoth > 0.0f) ? (pow(ndoth, shininess) * (shininess + 8.0f) / 25.132741f) :
-                                    0.0f;
-      float3 radiance = ld.color_energy.rgb * ld.extra.x;
-      light += radiance * att * spec * ndotl;
+      light += ld.color_energy.rgb * ld.extra.x * ltc_spec * vis;
     }
   }
-  return light;
+  return max(light, float3(0.0f));
 }
 
 float3 goo_specular_light(float3 N, float3 P, float roughness)
@@ -934,8 +944,9 @@ void goo_calc_shader_info(float3 position,
       int cast_mode = ((goo_material_flags & GOO_MAT_FLAG_CHECK_SHADOW_ID) != 0) ? 1 : 0;
       float vis = goo_light_shadow(ld, position, n_n, cast_mode);
       vis *= goo_contact_shadow(ld, position, vis);
-      float light_fac = max(ld.color_energy.r, max(ld.color_energy.g, ld.color_energy.b)) *
-                        ld.spot_shadow.w * att_unshadowed;
+      float light_fac = max(abs(ld.color_energy.r),
+                            max(abs(ld.color_energy.g), abs(ld.color_energy.b))) *
+                        abs(ld.spot_shadow.w) * att_unshadowed;
       shadow_accum += (1.0f - vis) * light_fac;
       float self_vis = goo_light_shadow(ld, position, n_n, 2);
       self_shadow_accum += (1.0f - self_vis) * light_fac;
@@ -1118,7 +1129,7 @@ float3 goo_eval_sss_translucency(float3 P, float3 N, float3 sss_radius)
         }
       }
     }
-    else if (light_type == GOO_LIGHT_SPOT) {
+    else if (light_type == GOO_LIGHT_SPOT || light_type == GOO_LIGHT_AREA) {
       slice = shadow_start;
       clip = goo_shadow_buf.slices[slice].vp * float4(P_in, 1.0f);
     }

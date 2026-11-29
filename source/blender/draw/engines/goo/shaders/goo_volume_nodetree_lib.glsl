@@ -82,8 +82,8 @@ float4 attr_load_uniform(float4 attr, const uint /*attr_hash*/)
 
 void scene_time_uniforms(float &seconds, float &frame)
 {
-  seconds = 0.0f;
-  frame = 0.0f;
+  seconds = goo_vol_buf.scene_time.x;
+  frame = goo_vol_buf.scene_time.y;
 }
 
 float ambient_occlusion_eval(float3 /*normal*/,

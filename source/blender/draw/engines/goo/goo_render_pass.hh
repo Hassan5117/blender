@@ -14,6 +14,7 @@
 #include <string>
 
 #include "BLI_rect.h"
+#include "BLI_set.hh"
 #include "BLI_vector.hh"
 
 #include "BKE_cryptomatte.hh"
@@ -63,6 +64,8 @@ class RenderPassModule {
   Texture accum_rp_color_tx_ = {"goo.accum_rp_color"};
   Texture accum_rp_value_tx_ = {"goo.accum_rp_value"};
   Texture accum_crypto_tx_ = {"goo.accum_rp_crypto"};
+  Texture bloom_pass_tx_ = {"goo.bloom_pass"};
+  Framebuffer bloom_pass_fb_ = {"goo.bloom_pass_fb"};
 
   Texture dummy_rp_color_tx_ = {"goo.dummy_rp_color"};
   Texture dummy_rp_value_tx_ = {"goo.dummy_rp_value"};
@@ -101,10 +104,14 @@ class RenderPassModule {
 
   Vector<ViewLayerAOV *> active_color_aovs_;
   Vector<ViewLayerAOV *> active_value_aovs_;
+  Set<std::string> compositor_passes_;
 
   int2 output_extent_ = int2(1);
   bool ao_pass_enabled_ = false;
   float ao_distance_ = 0.2f;
+  bool bloom_pass_enabled_ = false;
+  bool bloom_display_override_ = false;
+  bool has_bloom_pass_ = false;
   int crypto_layer_count_ = 0;
   bool has_sample_color_ = false;
   bool has_sample_value_ = false;
@@ -123,7 +130,8 @@ class RenderPassModule {
             float4 world_fallback,
             bool has_world_shader,
             bool use_sky,
-            float view_clip_end = 100.0f);
+            float view_clip_end = 100.0f,
+            bool is_viewport_compositor_enabled = false);
 
   void begin_sync(const ViewLayer *view_layer, bool is_image_render);
   void sync_object(const Object *ob, ResourceHandleRange handle);
@@ -159,9 +167,27 @@ class RenderPassModule {
   void finalize_passes(Manager &manager);
   bool is_display_override() const
   {
-    return unf_display_mode_ != GOO_DISPLAY_MODE_COMBINED;
+    return unf_display_mode_ != GOO_DISPLAY_MODE_COMBINED || bloom_display_override_;
   }
   void display_viewport_pass(Manager &manager, View &view, Framebuffer &output_fb);
+
+  bool bloom_pass_enabled() const
+  {
+    return bloom_pass_enabled_;
+  }
+  bool is_bloom_display() const
+  {
+    return bloom_display_override_;
+  }
+  gpu::Texture *bloom_pass_tx()
+  {
+    return bloom_pass_tx_;
+  }
+  Framebuffer &bloom_pass_fb()
+  {
+    return bloom_pass_fb_;
+  }
+  void write_viewport_compositor_passes(Manager &manager);
 
   bool ao_pass_enabled() const
   {

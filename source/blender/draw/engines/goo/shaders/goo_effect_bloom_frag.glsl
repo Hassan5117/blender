@@ -170,7 +170,7 @@ float4 step_resolve()
 #endif
   float4 base = bloomAddBase ? textureLod(baseBuffer, screen_uv, 0.0f) : float4(0.0f);
   float3 cout = base.rgb + blur * bloomColor;
-  return float4(cout, base.a);
+  return float4(cout, bloomAddBase ? base.a : 1.0f);
 }
 
 void main()

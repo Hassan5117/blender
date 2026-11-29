@@ -21,18 +21,24 @@ namespace blender::goo {
 struct [[host_shared]] GooLightData {
   /** xyz: world position (point/spot/area) or normalized dir towards sun; w: float(type). */
   float4 position_type;
-  /** rgb: irradiance (sun) or radiant intensity (point/spot/area); a: radius. */
+  /** rgb: irradiance (sun) or radiant intensity (point/spot/area); a: radius (sin(sun_angle*0.5) for sun). */
   float4 color_energy;
   /** xyz: normalized forward direction (-z_axis); w: cos(spotsize * 0.5). */
   float4 direction_spot_cos;
   /** x: spotblend_scale; y: shadow_slice_start (-1 if none); z: shadow_slice_count; w: diff_fac. */
   float4 spot_shadow;
-  /** x: spec_fac; y: shadow_far; z: shadow_near; w: unused. */
+  /** x: spec_fac; y: shadow_far; z: shadow_near; w: volume_fac. */
   float4 extra;
   /** Light group bitmask (128 bits, bit 0 of `.w` is default group 0). */
   int4 light_group_bits;
-  /** x: contact_dist (<=0 disabled); y: contact_bias; z: contact_thickness; w: unused. */
+  /** x: contact_dist (<=0 disabled); y: contact_bias; z: contact_thickness; w: inv_sqr_influence. */
   float4 contact_shadow;
+  /** xyz: normalized world +X axis; w: area half-width sx. */
+  float4 right_sizex;
+  /** xyz: normalized world +Y axis; w: area half-height sy. */
+  float4 up_sizey;
+  /** x: float(light_flags); y: cascade_fade; z: cascade_max_dist; w: cascade_exponent. */
+  float4 shape_cascade;
 };
 
 struct [[host_shared]] GooLightBlock {
@@ -42,6 +48,8 @@ struct [[host_shared]] GooLightBlock {
   float4 gtao_params;
   /** x: float(sample_index); y: temporal_rand_u; z: temporal_rand_v; w: background_alpha (0 if film_transparent). */
   float4 sample_params;
+  /** x: scene time (seconds); y: frame; z: soft_shadows (>0.5 enabled); w: unused. */
+  float4 scene_time;
   int light_count;
   int shadow_slice_count;
   int _pad0;
@@ -159,6 +167,8 @@ struct [[host_shared]] GooVolumeBlock {
   float4 coord_params;
   /** x: volumetric_light_clamp; y: clamp_volume_direct; z: clamp_volume_indirect; w: anisotropy_unused. */
   float4 clamp_params;
+  /** x: scene time (seconds); y: frame; z, w: unused. */
+  float4 scene_time;
 };
 
 struct [[host_shared]] GooDofBlock {

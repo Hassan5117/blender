@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "BKE_object.hh"
+#include "BKE_scene.hh"
 
 #include "BLI_bounds.hh"
 #include "BLI_math_base.hh"
@@ -179,6 +180,11 @@ void VolumeModule::begin_sync(const Scene *scene,
                                  scene->eevee.clamp_volume_direct,
                                  scene->eevee.clamp_volume_indirect) :
                           float3(0.0f);
+  const float ctime = scene ? BKE_scene_ctime_get(scene) : 0.0f;
+  const double fps = (scene && scene->r.frs_sec_base > 0.0f) ?
+                         (double(scene->r.frs_sec) / double(scene->r.frs_sec_base)) :
+                         24.0;
+  scene_time_ = float2(float(double(ctime) / std::max(fps, 1e-6)), ctime);
 
   volume_flags_ = 0;
   if (scene == nullptr || (scene->eevee.flag & SCE_EEVEE_VOLUMETRIC_LIGHTS) != 0) {
@@ -212,6 +218,7 @@ void VolumeModule::begin_sync(const Scene *scene,
       world_ps_.init();
       world_ps_.state_set(DRW_STATE_WRITE_COLOR);
       world_ps_.material_set(*DRW_manager_get(), world_vol_mat, false);
+      DRW_manager_get()->register_layer_attributes(world_vol_mat);
       world_ps_.bind_ubo(GOO_VOL_UBO_SLOT, vol_buf_);
       world_ps_.bind_texture(RBUFS_UTILITY_TEX_SLOT, sh.utility_tx);
       world_ps_.bind_texture("vol_obj_near_tx", &near_depth_ptr_, nearest);
@@ -272,7 +279,7 @@ void VolumeModule::object_sync(Manager &manager,
                                ResourceHandleRange handle,
                                gpu::Batch *geom,
                                GPUMaterial *vol_gpumat,
-                               bool deferred_compile)
+                               bool /*deferred_compile*/)
 {
   if (ob == nullptr || geom == nullptr || vol_gpumat == nullptr ||
       int(objects_.size()) >= GOO_MAX_VOLUME_OBJECTS)
@@ -315,6 +322,7 @@ void VolumeModule::object_sync(Manager &manager,
   entry->eval_ps.init();
   entry->eval_ps.state_set(DRW_STATE_WRITE_COLOR);
   entry->eval_ps.material_set(manager, vol_gpumat, false);
+  manager.register_layer_attributes(vol_gpumat);
   entry->eval_ps.bind_ubo(GOO_VOL_UBO_SLOT, vol_buf_);
   entry->eval_ps.bind_texture(RBUFS_UTILITY_TEX_SLOT, sh.utility_tx);
   entry->eval_ps.bind_texture("vol_obj_near_tx", &near_depth_ptr_, nearest);
@@ -352,14 +360,12 @@ void VolumeModule::render(Manager &manager,
   const float cam_near = -math::project_point(wininv, float3(0.0f, 0.0f, -1.0f)).z;
   const float cam_far = -math::project_point(wininv, float3(0.0f, 0.0f, 1.0f)).z;
 
-  const bool custom_range = (volume_flags_ & GOO_VOL_FLAG_CUSTOM_RANGE) != 0;
-  float depth_near = custom_range ? std::max(vol_start_, cam_near - 1e-4f) : cam_near;
-  float depth_far = custom_range ? std::min(vol_end_, cam_far + 1e-4f) :
-                                   (is_persp ? std::min(std::max(vol_end_, depth_near + 0.1f),
-                                                        cam_far) :
-                                               cam_far);
-  if (is_persp) {
-    depth_near = std::max(depth_near, 1e-3f);
+  float depth_near = is_persp ? std::max(std::max(vol_start_, cam_near), 1e-3f) :
+                                std::max(vol_start_, cam_near - 1e-4f);
+  float depth_far = std::min(std::max(vol_end_, depth_near + 0.05f), cam_far);
+  if (!is_persp && (volume_flags_ & GOO_VOL_FLAG_CUSTOM_RANGE) == 0) {
+    depth_near = cam_near;
+    depth_far = cam_far;
   }
   depth_far = std::max(depth_far, depth_near + 0.05f);
 
@@ -396,6 +402,7 @@ void VolumeModule::render(Manager &manager,
   vol_buf_.depth_params = float4(depth_near, depth_far, depth_distrib_, is_persp ? 1.0f : 0.0f);
   vol_buf_.coord_params = float4(coord_scale.x, coord_scale.y, 1.0f / float(ext.x), 1.0f / float(ext.y));
   vol_buf_.clamp_params = float4(clamp_params_.x, clamp_params_.y, clamp_params_.z, 0.0f);
+  vol_buf_.scene_time = float4(scene_time_, 0.0f, 0.0f);
   vol_buf_.push_update();
 
   unf_sample_index_ = sample_index;

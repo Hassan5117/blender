@@ -110,6 +110,7 @@ class Instance : public DrawEngine {
   RenderPassModule render_passes;
   bool is_image_render_ = false;
   bool is_viewport_image_render_ = false;
+  bool is_viewport_compositor_enabled_ = false;
   bool use_scene_lights_ = true;
   bool prev_use_scene_lights_ = true;
 
@@ -129,6 +130,7 @@ class Instance : public DrawEngine {
   TextureFromPool sample_depth_tx_ = {"goo.sample_depth"};
   TextureFromPool taa_accum_tx_ = {"goo.taa_accum"};
   TextureFromPool bloom_out_tx_ = {"goo.bloom_out"};
+  TextureFromPool bloom_only_tx_ = {"goo.bloom_only"};
   TextureFromPool world_env_dummy_tx_ = {"goo.world_env_dummy"};
   Texture dummy_depth_tx_ = {"goo.dummy_depth"};
   Texture dummy_color_tx_ = {"goo.dummy_color"};
@@ -159,6 +161,7 @@ class Instance : public DrawEngine {
   Framebuffer world_env_fb_ = {"goo.world_env_fb"};
   Framebuffer taa_accum_fb_ = {"goo.taa_accum_fb"};
   Framebuffer bloom_out_fb_ = {"goo.bloom_out_fb"};
+  Framebuffer bloom_only_fb_ = {"goo.bloom_only_fb"};
   Framebuffer output_fb_ = {"goo.output"};
   Framebuffer output_depth_fb_ = {"goo.output_depth_fb"};
 

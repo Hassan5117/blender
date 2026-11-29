@@ -1502,12 +1502,431 @@ def test_4_p0_p1_regressions():
     print("PASS: P0/P1 regression assertions passed")
 
 
+def test_5_p2_parity():
+    print("\n=== TEST 5: P2 Goo 4.4 Core Parity (LTC, Shadows, Volumetrics, Attrs, Bloom Pass) ===")
+    import numpy as np
+
+    def init_zero_world(scene):
+        wo = bpy.data.worlds.new("P2World")
+        scene.world = wo
+        nt = ensure_world_nodes(wo)
+        bg = nt.nodes.get("Background")
+        if bg is not None:
+            bg.inputs["Strength"].default_value = 0.0
+        return wo
+
+    # --- 5A1: Area RECT vs DISK shapes + Area shadow + LA_CUSTOM_ATTENUATION ---
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 160
+    sc.render.resolution_y = 120
+    sc.eevee.taa_render_samples = 4
+    sc.eevee.use_soft_shadows = False
+    sc.eevee.use_gtao = False
+    sc.eevee.use_bloom = False
+    init_zero_world(sc)
+
+    cam_data = bpy.data.cameras.new("P2Cam")
+    cam_data.type = "ORTHO"
+    cam_data.ortho_scale = 11.0
+    cam_data.clip_start = 0.1
+    cam_data.clip_end = 50.0
+    cam = bpy.data.objects.new("P2Cam", cam_data)
+    sc.collection.objects.link(cam)
+    cam.location = Vector((0.0, 0.0, 10.0))
+    look_at(cam, (0.0, 0.0, 0.0))
+    sc.camera = cam
+
+    bpy.ops.mesh.primitive_plane_add(size=18.0, location=(0.0, 0.0, 0.0))
+    floor = bpy.context.active_object
+    floor_mat, ft, fout_m = new_material("P2FloorMat")
+    bsdf_f = ft.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf_f.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+    bsdf_f.inputs["Roughness"].default_value = 0.45
+    ft.links.new(bsdf_f.outputs["BSDF"], fout_m.inputs["Surface"])
+    floor.data.materials.append(floor_mat)
+
+    # Small blocker casting shadow from DISK Area light.
+    bpy.ops.mesh.primitive_cube_add(size=0.35, location=(3.0, -0.5, 0.35))
+
+    def add_area_light(name, loc, shape, size, size_y, energy, cutoff):
+        ld = bpy.data.lights.new(name, type="AREA")
+        ld.shape = shape
+        ld.size = size
+        ld.size_y = size_y
+        ld.energy = energy
+        ld.use_custom_distance = True
+        ld.cutoff_distance = cutoff
+        lo = bpy.data.objects.new(name, ld)
+        sc.collection.objects.link(lo)
+        lo.location = Vector(loc)
+        lo.rotation_euler = (0.0, 0.0, 0.0)
+        return lo
+
+    add_area_light("AreaRect", (-2.6, 0.0, 0.55), "RECTANGLE", 0.2, 3.0, 160.0, 2.2)
+    add_area_light("AreaDisk", (3.0, 0.0, 0.55), "DISK", 0.2, 3.0, 160.0, 2.2)
+
+    exr_5a1 = TMP_DIR / "p2_area_atten.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.filepath = str(exr_5a1)
+    bpy.ops.render.render(write_still=True)
+    arr_5a1 = load_image_rgba(exr_5a1)[..., :3]
+
+    rect_y = sample_ndc(arr_5a1, *proj_point(sc, cam, (-2.6, 1.25, 0.0)), radius=2).mean()
+    rect_x = sample_ndc(arr_5a1, *proj_point(sc, cam, (-2.6 + 1.25, 0.0, 0.0)), radius=2).mean()
+    disk_y = sample_ndc(arr_5a1, *proj_point(sc, cam, (3.0, 1.25, 0.0)), radius=2).mean()
+    disk_x = sample_ndc(arr_5a1, *proj_point(sc, cam, (3.0 + 1.25, 0.0, 0.0)), radius=2).mean()
+    disk_shad = sample_ndc(arr_5a1, *proj_point(sc, cam, (3.0, -0.95, 0.0)), radius=1).mean()
+    disk_lit = sample_ndc(arr_5a1, *proj_point(sc, cam, (3.0, 0.45, 0.0)), radius=2).mean()
+    cutoff_mid = sample_ndc(arr_5a1, *proj_point(sc, cam, (0.2, 0.0, 0.0)), radius=2).mean()
+    print(f"5A1 Area RECT(y={rect_y:.3f}, x={rect_x:.3f}) DISK(y={disk_y:.3f}, x={disk_x:.3f}) "
+          f"shad={disk_shad:.3f} lit={disk_lit:.3f} cutoff_mid={cutoff_mid:.4f}")
+    assert rect_y > rect_x * 1.4, f"Area RECT elongation missing: rect_y={rect_y:.3f}, rect_x={rect_x:.3f}"
+    assert abs(disk_y - disk_x) < 0.20 * max(disk_x, 1e-4), f"Area DISK not symmetric: disk_y={disk_y:.3f}, disk_x={disk_x:.3f}"
+    assert disk_lit > disk_shad * 2.0 + 0.05, f"Area shadow missing: shad={disk_shad:.3f}, lit={disk_lit:.3f}"
+    assert cutoff_mid < 0.015, f"LA_CUSTOM_ATTENUATION failed to cut off mid pixel: {cutoff_mid:.4f}"
+
+    # --- 5A2: GGX specular roughness lobe + Negative light ---
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 160
+    sc.render.resolution_y = 120
+    sc.eevee.taa_render_samples = 4
+    sc.eevee.use_gtao = False
+    sc.eevee.use_bloom = False
+    init_zero_world(sc)
+    cam = add_camera(sc, "P2SpecCam", (0.0, -5.5, 2.0), (0.0, 0.0, 0.35), lens=35.0)
+
+    def add_ggx_sphere(name, loc, rough):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=0.75, location=loc)
+        ob = bpy.context.active_object
+        ob.name = name
+        for poly in ob.data.polygons:
+            poly.use_smooth = True
+        m, nt, out = new_material(name + "_Mat")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Base Color"].default_value = (0.02, 0.02, 0.02, 1.0)
+        bsdf.inputs["Roughness"].default_value = rough
+        bsdf.inputs["Specular IOR Level"].default_value = 1.0
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+        ob.data.materials.append(m)
+        return ob
+
+    add_ggx_sphere("GGXSharp", (-1.5, 0.5, 0.8), 0.08)
+    add_ggx_sphere("GGXRough", (1.5, 0.5, 0.8), 0.70)
+    for lx in (-1.5, 1.5):
+        ld = bpy.data.lights.new(f"SpecPt_{lx}", type="POINT")
+        ld.energy = 250.0
+        ld.shadow_soft_size = 0.25
+        ld.use_custom_distance = True
+        ld.cutoff_distance = 3.0
+        lo = bpy.data.objects.new(f"SpecPt_{lx}", ld)
+        sc.collection.objects.link(lo)
+        lo.location = Vector((lx, -1.2, 2.2))
+
+    # Floor cards for negative light subtraction check (center left vs right).
+    def add_diff_card(name, loc):
+        bpy.ops.mesh.primitive_plane_add(size=1.2, location=loc)
+        ob = bpy.context.active_object
+        m, nt, out = new_material(name + "_Mat")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+        bsdf.inputs["Roughness"].default_value = 1.0
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+        ob.data.materials.append(m)
+        return ob
+
+    add_diff_card("NegRefCard", (-1.2, -1.8, 0.0))
+    add_diff_card("NegSubCard", (1.2, -1.8, 0.0))
+    for name, loc, e in [
+        ("NegBaseL", (-1.2, -1.8, 0.9), 80.0),
+        ("NegBaseR", (1.2, -1.8, 0.9), 80.0),
+        ("NegLightR", (1.2, -1.8, 0.9), -120.0),
+    ]:
+        ld = bpy.data.lights.new(name, type="POINT")
+        ld.energy = e
+        ld.use_custom_distance = True
+        ld.cutoff_distance = 1.6
+        lo = bpy.data.objects.new(name, ld)
+        sc.collection.objects.link(lo)
+        lo.location = Vector(loc)
+
+    exr_5a2 = TMP_DIR / "p2_ggx_neg.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.filepath = str(exr_5a2)
+    bpy.ops.render.render(write_still=True)
+    arr_5a2 = load_image_rgba(exr_5a2)[..., :3]
+
+    def sample_patch_max(arr, nx, ny, radius=16):
+        h, w, _ = arr.shape
+        cx = int(np.clip(round(nx * w), radius, w - 1 - radius))
+        cy = int(np.clip(round(ny * h), radius, h - 1 - radius))
+        return float(arr[cy - radius:cy + radius + 1, cx - radius:cx + radius + 1].max())
+
+    sharp_pk = sample_patch_max(arr_5a2, *proj_point(sc, cam, (-1.5, 0.5, 0.8)), radius=16)
+    rough_pk = sample_patch_max(arr_5a2, *proj_point(sc, cam, (1.5, 0.5, 0.8)), radius=16)
+    neg_ref = sample_ndc(arr_5a2, *proj_point(sc, cam, (-1.2, -1.8, 0.0)), radius=2).mean()
+    neg_sub = sample_ndc(arr_5a2, *proj_point(sc, cam, (1.2, -1.8, 0.0)), radius=2)
+    print(f"5A2 GGX(sharp={sharp_pk:.3f}, rough={rough_pk:.3f}) Neg(ref={neg_ref:.3f}, sub={neg_sub.round(4)})")
+    assert sharp_pk > rough_pk * 1.8 + 0.05, f"GGX specular roughness lobe failed: sharp={sharp_pk:.3f}, rough={rough_pk:.3f}"
+    assert neg_ref > 0.2 and neg_sub.min() >= 0.0 and neg_sub.mean() < neg_ref * 0.1, (
+        f"Negative light failed or went <0: ref={neg_ref:.3f}, sub={neg_sub}"
+    )
+
+    # --- 5B: volume_factor = 0 & Alpha-Blend over World Volume ---
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 128
+    sc.render.resolution_y = 96
+    sc.eevee.taa_render_samples = 4
+    sc.eevee.use_volumetric_lights = True
+    sc.eevee.volumetric_tile_size = "4"
+    sc.eevee.volumetric_samples = 32
+    sc.eevee.volumetric_start = 0.4
+    sc.eevee.volumetric_end = 15.0
+    wo = init_zero_world(sc)
+    wt = wo.node_tree
+    wout = wt.nodes.get("World Output")
+    w_vol = wt.nodes.new("ShaderNodeVolumeScatter")
+    w_vol.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    w_vol.inputs["Density"].default_value = 0.35
+    wt.links.new(w_vol.outputs["Volume"], wout.inputs["Volume"])
+
+    cam = add_camera(sc, "P2VolCam", (0.0, -4.0, 0.5), (0.0, 2.0, 0.5), lens=35.0)
+    spot = add_spot(sc, "VolSpot", (-2.0, 2.0, 1.0), (1.0, 2.0, 0.0), energy=1200.0, spot_size_deg=55.0)
+    spot.data.volume_factor = 1.0
+    exr_v1 = TMP_DIR / "p2_vol_on.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.filepath = str(exr_v1)
+    bpy.ops.render.render(write_still=True)
+    arr_v1 = load_image_rgba(exr_v1)[..., :3]
+
+    spot.data.volume_factor = 0.0
+    exr_v0 = TMP_DIR / "p2_vol_off.exr"
+    sc.render.filepath = str(exr_v0)
+    bpy.ops.render.render(write_still=True)
+    arr_v0 = load_image_rgba(exr_v0)[..., :3]
+
+    beam_on = sample_ndc(arr_v1, 0.5, 0.5, radius=5).mean()
+    beam_off = sample_ndc(arr_v0, 0.5, 0.5, radius=5).mean()
+    print(f"5B1 volume_factor: on={beam_on:.4f}, off={beam_off:.4f}")
+    assert beam_on > 0.05 and beam_off < 0.005, f"volume_factor=0 failed to suppress fog scatter: on={beam_on:.4f}, off={beam_off:.4f}"
+
+    # 5B2: Alpha-Blend surface over dense emissive orange volume (volume.render before blend_ps_).
+    for o in list(bpy.data.objects):
+        if o.type == "LIGHT":
+            bpy.data.objects.remove(o, do_unlink=True)
+    w_pvol = wt.nodes.new("ShaderNodeVolumePrincipled")
+    w_pvol.inputs["Density"].default_value = 0.7
+    w_pvol.inputs["Absorption Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    w_pvol.inputs["Emission Color"].default_value = (1.0, 0.2, 0.0, 1.0)
+    w_pvol.inputs["Emission Strength"].default_value = 1.0
+    wt.links.new(w_pvol.outputs["Volume"], wout.inputs["Volume"])
+
+    blend_mat, bt, bout = new_material("P2BlendMat")
+    blend_mat.blend_method = "BLEND"
+    bmix = bt.nodes.new("ShaderNodeMixShader")
+    btransp = bt.nodes.new("ShaderNodeBsdfTransparent")
+    bemit = bt.nodes.new("ShaderNodeEmission")
+    bemit.inputs["Color"].default_value = (0.0, 0.0, 1.0, 1.0)
+    bemit.inputs["Strength"].default_value = 1.0
+    bmix.inputs["Fac"].default_value = 0.90
+    bt.links.new(btransp.outputs["BSDF"], bmix.inputs[1])
+    bt.links.new(bemit.outputs["Emission"], bmix.inputs[2])
+    bt.links.new(bmix.outputs["Shader"], bout.inputs["Surface"])
+    bcard = add_card(sc, "P2BlendCard", (0.0, -2.0, 0.5), 1.4, 1.4, blend_mat, cam_loc=(0.0, -4.0, 0.5))
+
+    exr_bv = TMP_DIR / "p2_blend_vol.exr"
+    sc.render.filepath = str(exr_bv)
+    bpy.ops.render.render(write_still=True)
+    arr_bv = load_image_rgba(exr_bv)[..., :3]
+    c_card = sample_ndc(arr_bv, *proj_point(sc, cam, (0.0, -2.0, 0.5)), radius=3)
+    c_fog = sample_ndc(arr_bv, 0.1, 0.85, radius=3)
+    print(f"5B2 Blend-over-Volume: card={c_card.round(3)}, fog={c_fog.round(3)}")
+    assert c_fog[0] > 0.35 and c_card[2] > 0.70 and c_card[0] < 0.25, (
+        f"Alpha-blend did not composite cleanly over world volume: card={c_card}, fog={c_fog}"
+    )
+
+    # --- 5C: Soft Shadows + 4-Cascade Sun + MA_BS_HASHED shadow caster ---
+    sc = reset_scene("GOO_ENGINE")
+    assert hasattr(sc.eevee, "use_soft_shadows"), "Missing SceneEEVEE.use_soft_shadows"
+    assert hasattr(sc.view_layers[0].eevee, "use_pass_bloom"), "Missing ViewLayerEEVEE.use_pass_bloom"
+    sc.render.resolution_x = 160
+    sc.render.resolution_y = 120
+    sc.eevee.taa_render_samples = 16
+    sc.eevee.use_soft_shadows = True
+    sc.eevee.use_gtao = False
+    sc.eevee.use_bloom = False
+    init_zero_world(sc)
+
+    cam = add_camera(sc, "P2ShadCam", (0.0, -4.0, 7.0), (0.0, 7.0, 0.0), lens=24.0)
+    sun = add_sun(sc, "P2CasSun", (0.0, -0.35, -1.0), energy=4.0, angle=math.radians(6.0))
+    sun.data.shadow_cascade_count = 4
+    sun.data.shadow_cascade_max_distance = 35.0
+    sun.data.shadow_cascade_exponent = 0.5
+
+    bpy.ops.mesh.primitive_plane_add(size=40.0, location=(0.0, 10.0, 0.0))
+    s_floor = bpy.context.active_object
+    s_fmat, s_ft, s_fout = new_material("P2ShadFloor")
+    s_fbsdf = s_ft.nodes.new("ShaderNodeBsdfPrincipled")
+    s_fbsdf.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+    s_ft.links.new(s_fbsdf.outputs["BSDF"], s_fout.inputs["Surface"])
+    s_floor.data.materials.append(s_fmat)
+
+    # Blocker 1 near, Blocker 2 far (in far cascade), Blocker 3 hashed 50% shadow.
+    bpy.ops.mesh.primitive_cube_add(size=1.2, location=(-2.5, 2.0, 0.6))
+    bpy.ops.mesh.primitive_cube_add(size=2.0, location=(2.2, 16.0, 1.0))
+    bpy.ops.mesh.primitive_cube_add(size=1.4, location=(2.0, 2.5, 0.7))
+    h_cube = bpy.context.active_object
+    h_mat, h_nt, h_out = new_material("P2HashedShadMat")
+    h_mat.shadow_method = "HASHED"
+    h_bsdf = h_nt.nodes.new("ShaderNodeBsdfPrincipled")
+    h_bsdf.inputs["Alpha"].default_value = 0.5
+    h_nt.links.new(h_bsdf.outputs["BSDF"], h_out.inputs["Surface"])
+    h_cube.data.materials.append(h_mat)
+
+    exr_sh = TMP_DIR / "p2_cascades_hashed.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.filepath = str(exr_sh)
+    bpy.ops.render.render(write_still=True)
+    arr_sh = load_image_rgba(exr_sh)[..., :3]
+
+    lit_c = sample_ndc(arr_sh, *proj_point(sc, cam, (0.0, 5.0, 0.0)), radius=2).mean()
+    near_s = sample_ndc(arr_sh, *proj_point(sc, cam, (-2.5, 1.2, 0.0)), radius=1).mean()
+    far_s = sample_ndc(arr_sh, *proj_point(sc, cam, (2.2, 14.7, 0.0)), radius=1).mean()
+    hash_s = sample_ndc(arr_sh, *proj_point(sc, cam, (2.0, 1.55, 0.0)), radius=2).mean()
+    print(f"5C Soft+4Cascade+Hashed: lit={lit_c:.3f}, near={near_s:.3f}, far={far_s:.3f}, hashed={hash_s:.3f}")
+    assert lit_c > near_s * 3.0 + 0.1, f"Near sun shadow failed: lit={lit_c:.3f}, near={near_s:.3f}"
+    assert lit_c > far_s * 2.5 + 0.1, f"Far cascade shadow failed: lit={lit_c:.3f}, far={far_s:.3f}"
+    assert near_s + 0.08 < hash_s < lit_c - 0.08, (
+        f"MA_BS_HASHED 50% shadow out of expected partial range: hashed={hash_s:.3f} (near={near_s:.3f}, lit={lit_c:.3f})"
+    )
+
+    # --- 5D: Object & ViewLayer ShaderNodeAttribute + GeometryNodeInputSceneTime ---
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 128
+    sc.render.resolution_y = 64
+    sc.eevee.taa_render_samples = 1
+    sc.render.fps = 24
+    sc.render.fps_base = 1.0
+    sc.frame_set(12)  # seconds = 0.5, frame = 12.0
+    sc.view_layers[0]["vl_attr"] = 0.72
+    init_zero_world(sc)
+    cam = add_camera(sc, "P2AttrCam", (0.0, 0.0, 4.0), (0.0, 0.0, 0.0))
+
+    mat_a, nt_a, out_a = new_material("P2AttrMat")
+    em_a = nt_a.nodes.new("ShaderNodeEmission")
+    comb_a = nt_a.nodes.new("ShaderNodeCombineColor")
+    n_obj = nt_a.nodes.new("ShaderNodeAttribute")
+    n_obj.attribute_type = "OBJECT"
+    n_obj.attribute_name = "obj_attr"
+    n_vl = nt_a.nodes.new("ShaderNodeAttribute")
+    n_vl.attribute_type = "VIEW_LAYER"
+    n_vl.attribute_name = "vl_attr"
+    n_time = nt_a.nodes.new("GeometryNodeInputSceneTime")
+    nt_a.links.new(n_obj.outputs["Fac"], comb_a.inputs["Red"])
+    nt_a.links.new(n_vl.outputs["Fac"], comb_a.inputs["Green"])
+    nt_a.links.new(n_time.outputs["Seconds"], comb_a.inputs["Blue"])
+    nt_a.links.new(comb_a.outputs["Color"], em_a.inputs["Color"])
+    nt_a.links.new(em_a.outputs["Emission"], out_a.inputs["Surface"])
+
+    card_a = add_card(sc, "P2AttrCardA", (-0.8, 0.0, 0.0), 1.0, 1.0, mat_a, cam_loc=(-0.8, 0.0, 4.0))
+    card_a["obj_attr"] = 0.85
+
+    mat_b, nt_b, out_b = new_material("P2TimeMat")
+    em_b = nt_b.nodes.new("ShaderNodeEmission")
+    comb_b = nt_b.nodes.new("ShaderNodeCombineColor")
+    n_time_b = nt_b.nodes.new("GeometryNodeInputSceneTime")
+    div_b = nt_b.nodes.new("ShaderNodeMath")
+    div_b.operation = "DIVIDE"
+    div_b.inputs[1].default_value = 48.0  # 12.0 / 48.0 = 0.25
+    nt_b.links.new(n_time_b.outputs["Frame"], div_b.inputs[0])
+    nt_b.links.new(div_b.outputs["Value"], comb_b.inputs["Red"])
+    nt_b.links.new(comb_b.outputs["Color"], em_b.inputs["Color"])
+    nt_b.links.new(em_b.outputs["Emission"], out_b.inputs["Surface"])
+    add_card(sc, "P2AttrCardB", (0.8, 0.0, 0.0), 1.0, 1.0, mat_b, cam_loc=(0.8, 0.0, 4.0))
+
+    exr_at = TMP_DIR / "p2_attr_time.exr"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.filepath = str(exr_at)
+    bpy.ops.render.render(write_still=True)
+    arr_at = load_image_rgba(exr_at)[..., :3]
+    val_a = sample_ndc(arr_at, *proj_point(sc, cam, (-0.8, 0.0, 0.0)), radius=2)
+    val_b = sample_ndc(arr_at, *proj_point(sc, cam, (0.8, 0.0, 0.0)), radius=2)
+    print(f"5D Attr+SceneTime: CardA={val_a.round(3)}, CardB.r={val_b[0]:.3f}")
+    assert abs(val_a[0] - 0.85) < 0.03, f"OBJECT ShaderNodeAttribute mismatch: {val_a}"
+    assert abs(val_a[1] - 0.72) < 0.03, f"VIEW_LAYER ShaderNodeAttribute mismatch: {val_a}"
+    assert abs(val_a[2] - 0.50) < 0.03, f"SceneTime.Seconds mismatch: {val_a}"
+    assert abs(val_b[0] - 0.25) < 0.03, f"SceneTime.Frame mismatch: {val_b}"
+
+    # --- 5E: Bloom Render Pass ("BloomCol") + Stock EEVEE safe when use_pass_bloom=True ---
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 128
+    sc.render.resolution_y = 96
+    sc.eevee.taa_render_samples = 4
+    sc.eevee.use_bloom = True
+    sc.eevee.bloom_threshold = 0.5
+    sc.eevee.bloom_intensity = 1.5
+    sc.eevee.bloom_radius = 6.5
+    sc.view_layers[0].eevee.use_pass_bloom = True
+    sc.view_layers[0].update_render_passes()
+    init_zero_world(sc)
+    cam = add_camera(sc, "P2BloomCam", (0.0, -5.0, 0.0), (0.0, 0.0, 0.0))
+
+    mat_gl, nt_gl, out_gl = new_material("P2GlowMat")
+    em_gl = nt_gl.nodes.new("ShaderNodeEmission")
+    em_gl.inputs["Color"].default_value = (0.2, 1.0, 0.2, 1.0)
+    em_gl.inputs["Strength"].default_value = 12.0
+    nt_gl.links.new(em_gl.outputs["Emission"], out_gl.inputs["Surface"])
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.32, location=(0.0, 0.0, 0.0))
+    bpy.context.active_object.data.materials.append(mat_gl)
+
+    comp = bpy.data.node_groups.new("P2BloomComp", "CompositorNodeTree")
+    sc.compositing_node_group = comp
+    rl = comp.nodes.new("CompositorNodeRLayers")
+    assert "BloomCol" in rl.outputs, f"Missing BloomCol output on CompositorNodeRLayers: {list(rl.outputs.keys())}"
+    fout = comp.nodes.new("CompositorNodeOutputFile")
+    fout.directory = str(TMP_DIR) + "/"
+    fout.file_name = ""
+    fout.format.media_type = "IMAGE"
+    fout.format.file_format = "OPEN_EXR"
+    fout.format.color_mode = "RGBA"
+    fout.format.color_depth = "32"
+    fout.file_output_items.new("RGBA", "P2BloomComb")
+    fout.file_output_items.new("RGBA", "P2BloomOnly")
+    comp.links.new(rl.outputs["Image"], fout.inputs["P2BloomComb"])
+    comp.links.new(rl.outputs["BloomCol"], fout.inputs["P2BloomOnly"])
+    gout = comp.nodes.new("NodeGroupOutput")
+    comp.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    comp.links.new(rl.outputs["Image"], gout.inputs[0])
+
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    sc.render.filepath = str(TMP_DIR / "p2_bloom_dummy.exr")
+    bpy.ops.render.render(write_still=True)
+    bcomb_files = sorted(TMP_DIR.glob("P2BloomComb*.exr"))
+    bonly_files = sorted(TMP_DIR.glob("P2BloomOnly*.exr"))
+    assert bcomb_files and bonly_files, "Missing Bloom pass compositor outputs"
+    arr_bc = load_image_rgba(bcomb_files[0])[..., :3]
+    arr_bo = load_image_rgba(bonly_files[0])[..., :3]
+    core_bc = sample_ndc(arr_bc, 0.5, 0.5, radius=1)
+    core_bo = sample_ndc(arr_bo, 0.5, 0.5, radius=1)
+    halo_bo = sample_ndc(arr_bo, 0.65, 0.5, radius=2)
+    print(f"5E BloomCol pass: core_comb={core_bc.round(2)}, core_bloom={core_bo.round(2)}, halo_bloom={halo_bo.round(3)}")
+    assert core_bc[1] > core_bo[1] + 5.0, f"BloomCol should be bloom-only (no base emitter): comb={core_bc}, bloom={core_bo}"
+    assert halo_bo[1] > 0.05 and halo_bo[1] > 2.0 * halo_bo[0], f"BloomCol halo missing off-emitter glow: {halo_bo}"
+
+    # Verify stock BLENDER_EEVEE renders safely with use_pass_bloom = True (both viewport compositor & F12).
+    sc.render.engine = "BLENDER_EEVEE"
+    sc.view_layers[0].update_render_passes()
+    sc.render.filepath = str(TMP_DIR / "p2_eevee_bloom_safe.exr")
+    bpy.ops.render.render(write_still=True)
+    print("PASS: P2 Goo 4.4 core parity assertions passed")
+
+
 if __name__ == "__main__":
     try:
         test_1_goo44_and_stock4x_compat()
         test_2_master_showcase()
         test_3_stock_eevee_sanity()
         test_4_p0_p1_regressions()
+        test_5_p2_parity()
         print("\nALL_GOO_CI_TESTS_PASSED")
     finally:
         shutil.rmtree(TMP_DIR, ignore_errors=True)

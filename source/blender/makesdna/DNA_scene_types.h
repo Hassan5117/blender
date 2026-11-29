@@ -2635,7 +2635,7 @@ enum eSceneEEVEE_Flag : int {
   // SCE_EEVEE_SHOW_IRRADIANCE = (1 << 17), /* Unused. */
   // SCE_EEVEE_SHOW_CUBEMAPS = (1 << 18), /* Unused. */
   SCE_EEVEE_GI_AUTOBAKE = (1 << 19),
-  // SCE_EEVEE_SHADOW_SOFT = (1 << 20), /* Unused. */
+  SCE_EEVEE_SHADOW_SOFT = (1 << 20),
   SCE_EEVEE_OVERSCAN = (1 << 21),
   SCE_EEVEE_DOF_HQ_SLIGHT_FOCUS = (1 << 22),
   /* Goo Engine: restored (same bit as Goo 4.x / EEVEE Legacy, for file compatibility). */

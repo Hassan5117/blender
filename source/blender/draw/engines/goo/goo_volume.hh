@@ -105,6 +105,7 @@ class VolumeModule {
   int3 integrate_dispatch_ = int3(1);
   int3 resolve_dispatch_ = int3(1);
   int unf_sample_index_ = 0;
+  float2 scene_time_ = float2(0.0f);
 
   bool ensure_render_targets(int2 render_extent);
   void free_render_targets();
