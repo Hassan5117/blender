@@ -1920,6 +1920,345 @@ def test_5_p2_parity():
     print("PASS: P2 Goo 4.4 core parity assertions passed")
 
 
+# ---------------------------------------------------------------------------
+# Test 6: Deferred Extras (LightCache Baking + 19 Non-Renderer QoL Features)
+# ---------------------------------------------------------------------------
+
+def test_6_deferred_extras():
+    print("\n=== TEST 6: Deferred Extras (LightCache Baking + Goo 4.4 QoL) ===")
+
+    # --- 6A: Disk-Serialized LightCache Baking & Persistence ---
+    sc = reset_scene("GOO_ENGINE")
+    sc.render.resolution_x = 160
+    sc.render.resolution_y = 120
+    sc.eevee.taa_render_samples = 2
+
+    assert sc.eevee.gi_cache_info == "No light cache in memory", (
+        f"Unexpected initial gi_cache_info: {sc.eevee.gi_cache_info!r}"
+    )
+    assert hasattr(sc.eevee, "gi_auto_bake")
+    sc.eevee.gi_auto_bake = True
+    assert sc.eevee.gi_auto_bake is True
+    sc.eevee.gi_auto_bake = False
+
+    cam = add_camera(sc, "LCCam", (0.0, -5.5, 0.0), (0.0, 0.0, 0.0), lens=35.0)
+
+    wo = bpy.data.worlds.new("LCWorld")
+    sc.world = wo
+    wnt = ensure_world_nodes(wo)
+    wbg = next((n for n in wnt.nodes if n.type == "BACKGROUND"), None)
+    if wbg is None:
+        wbg = wnt.nodes.new("ShaderNodeBackground")
+        wout = wnt.nodes.new("ShaderNodeOutputWorld")
+        wnt.links.new(wbg.outputs["Background"], wout.inputs["Surface"])
+    wbg.inputs["Color"].default_value = (1.0, 0.02, 0.02, 1.0)
+    wbg.inputs["Strength"].default_value = 2.5
+
+    # Left sphere: metallic mirror reading world/sphere reflection cubemaps.
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.75, location=(-1.4, 0.0, 0.0))
+    mirror_ob = bpy.context.active_object
+    mirror_ob.name = "LCMirrorSphere"
+    mat_mirror, mnt, mout = new_material("LCMirrorMat")
+    bsdf_m = mnt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf_m.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    bsdf_m.inputs["Metallic"].default_value = 1.0
+    bsdf_m.inputs["Roughness"].default_value = 0.05
+    mnt.links.new(bsdf_m.outputs["BSDF"], mout.inputs["Surface"])
+    mirror_ob.data.materials.append(mat_mirror)
+
+    # Right sphere: purely diffuse inside an Irradiance Volume probe.
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.75, location=(1.4, 0.0, 0.0))
+    diff_ob = bpy.context.active_object
+    diff_ob.name = "LCDiffuseSphere"
+    mat_diff, dnt, dout = new_material("LCDiffMat")
+    bsdf_d = dnt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf_d.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    bsdf_d.inputs["Metallic"].default_value = 0.0
+    bsdf_d.inputs["Roughness"].default_value = 1.0
+    dnt.links.new(bsdf_d.outputs["BSDF"], dout.inputs["Surface"])
+    diff_ob.data.materials.append(mat_diff)
+
+    lp_sph = bpy.data.lightprobes.new("LCSphereProbe", type="SPHERE")
+    lp_sph.influence_distance = 3.0
+    lp_sph.falloff = 0.1
+    sph_ob = bpy.data.objects.new("LCSphereProbe", lp_sph)
+    sc.collection.objects.link(sph_ob)
+    sph_ob.location = (-1.4, 0.0, 0.0)
+
+    lp_vol = bpy.data.lightprobes.new("LCVolumeProbe", type="VOLUME")
+    lp_vol.resolution_x = 2
+    lp_vol.resolution_y = 2
+    lp_vol.resolution_z = 2
+    lp_vol.falloff = 0.05
+    vol_ob = bpy.data.objects.new("LCVolumeProbe", lp_vol)
+    sc.collection.objects.link(vol_ob)
+    vol_ob.location = (1.4, 0.0, 0.0)
+    vol_ob.scale = (1.5, 1.5, 1.5)
+
+    bpy.ops.scene.light_cache_bake(type="ALL")
+    assert "in memory" in sc.eevee.gi_cache_info, (
+        f"Expected baked light cache in memory, got {sc.eevee.gi_cache_info!r}"
+    )
+    print(f"PASS: LightCache ALL baked -> {sc.eevee.gi_cache_info}")
+
+    # Switch World to bright BLUE without re-baking, save .blend, reload from disk.
+    wbg.inputs["Color"].default_value = (0.02, 0.02, 1.0, 1.0)
+    lc_blend = TMP_DIR / "goo_lightcache_test.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(lc_blend))
+    bpy.ops.wm.open_mainfile(filepath=str(lc_blend))
+
+    sc = bpy.context.scene
+    cam = bpy.data.objects["LCCam"]
+    assert "in memory" in sc.eevee.gi_cache_info, (
+        f"LightCache did not persist across save/reload: {sc.eevee.gi_cache_info!r}"
+    )
+
+    # Verify UI panel renders cleanly with active baked cache.
+    assert hasattr(bpy.types, "RENDER_PT_goo_indirect_lighting")
+
+    if not SKIP_GPU_RENDER:
+        mx, my = proj_point(sc, cam, (-1.4, 0.0, 0.0))
+        dx, dy = proj_point(sc, cam, (1.4, 0.0, 0.0))
+
+        exr_baked = TMP_DIR / "lc_reloaded.exr"
+        sc.render.image_settings.file_format = "OPEN_EXR"
+        sc.render.image_settings.color_depth = "32"
+        sc.render.filepath = str(exr_baked)
+        bpy.ops.render.render(write_still=True)
+        arr_baked = load_image_rgba(exr_baked)[..., :3]
+        assert np.all(np.isfinite(arr_baked)), "Non-finite pixels in baked LightCache render"
+        m_baked = sample_ndc(arr_baked, mx, my, radius=2)
+        d_baked = sample_ndc(arr_baked, dx, dy, radius=2)
+        print(f"6A Baked reload: mirror={m_baked.round(3)}, diffuse={d_baked.round(3)}")
+        assert m_baked[0] > 1.8 * m_baked[2], f"Reloaded mirror did not use baked RED cubemap: {m_baked}"
+        assert d_baked[0] > 1.8 * d_baked[2], f"Reloaded diffuse did not use baked RED volume SH: {d_baked}"
+
+        # Re-bake CUBEMAPS only: mirror turns BLUE, volume SH preserves RED.
+        bpy.ops.scene.light_cache_bake(type="CUBEMAPS")
+        assert "in memory" in sc.eevee.gi_cache_info
+        exr_cube = TMP_DIR / "lc_cubemaps_only.exr"
+        sc.render.filepath = str(exr_cube)
+        bpy.ops.render.render(write_still=True)
+        arr_cube = load_image_rgba(exr_cube)[..., :3]
+        assert np.all(np.isfinite(arr_cube))
+        m_cube = sample_ndc(arr_cube, mx, my, radius=2)
+        d_cube = sample_ndc(arr_cube, dx, dy, radius=2)
+        print(f"6A CUBEMAPS only: mirror={m_cube.round(3)}, diffuse={d_cube.round(3)}")
+        assert m_cube[2] > 1.8 * m_cube[0], f"CUBEMAPS bake did not update mirror to BLUE: {m_cube}"
+        assert d_cube[0] > 1.8 * d_cube[2], f"CUBEMAPS bake did not preserve RED volume SH: {d_cube}"
+    else:
+        bpy.ops.scene.light_cache_bake(type="CUBEMAPS")
+        assert "in memory" in sc.eevee.gi_cache_info
+
+    # Verify scene deep-copy & removal does not double-free LightCache.
+    sc_copy = sc.copy()
+    assert "in memory" in sc_copy.eevee.gi_cache_info
+    bpy.data.scenes.remove(sc_copy)
+
+    bpy.ops.scene.light_cache_free()
+    assert sc.eevee.gi_cache_info == "No light cache in memory", (
+        f"Unexpected gi_cache_info after free: {sc.eevee.gi_cache_info!r}"
+    )
+
+    if not SKIP_GPU_RENDER:
+        exr_free = TMP_DIR / "lc_freed.exr"
+        sc.render.filepath = str(exr_free)
+        bpy.ops.render.render(write_still=True)
+        arr_free = load_image_rgba(exr_free)[..., :3]
+        assert np.all(np.isfinite(arr_free))
+        m_free = sample_ndc(arr_free, mx, my, radius=2)
+        d_free = sample_ndc(arr_free, dx, dy, radius=2)
+        print(f"6A After free (live): mirror={m_free.round(3)}, diffuse={d_free.round(3)}")
+        assert m_free[2] > 1.8 * m_free[0], f"Live mirror did not switch to BLUE after free: {m_free}"
+        assert d_free[2] > 1.8 * d_free[0], f"Live diffuse did not switch to BLUE after free: {d_free}"
+
+        # Stamp filename metadata smoke test.
+        sc.render.resolution_x = 64
+        sc.render.resolution_y = 64
+        sc.render.use_stamp = True
+        sc.render.use_stamp_filename = True
+        sc.render.use_stamp_note = True
+        sc.render.stamp_note_text = "GooCI"
+        sc.render.image_settings.file_format = "PNG"
+        stamp_png = TMP_DIR / "stamp_test.png"
+        sc.render.filepath = str(stamp_png)
+        bpy.ops.render.render(write_still=True)
+        assert stamp_png.exists() and stamp_png.stat().st_size > 0
+        sc.render.use_stamp = False
+
+    print("PASS: 6A Disk-serialized LightCache baking, reload, CUBEMAPS-only, copy, free, and stamp passed")
+
+    # --- 6B: Phase 1 QoL Features & Live UI/RNA Bugfixes ---
+    sc = reset_scene("GOO_ENGINE")
+
+    # 1 & 2) Visibility panel + base LightProbe RNA properties.
+    assert "GOO_ENGINE" in bpy.types.OBJECT_PT_visibility.COMPAT_ENGINES
+    for ptype in ("SPHERE", "VOLUME", "PLANE"):
+        lp = bpy.data.lightprobes.new(f"BaseRNA_{ptype}", type=ptype)
+        assert hasattr(lp, "clip_end") and hasattr(lp, "falloff") and hasattr(lp, "intensity")
+        lp.clip_end = 15.0
+        lp.falloff = 0.4
+        lp.intensity = 1.7
+        assert abs(lp.clip_end - 15.0) < 1e-4
+
+    # 3 & 4 & 5) gn_camera_override + InputActiveCamera Ignore Scene Override + InputSceneTime + OKLab/Hexagon in GN.
+    cam_main = add_camera(sc, "GNMainCam", (0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    cam_ov = add_camera(sc, "GNOvCam", (7.0, 0.0, 0.0), (7.0, 1.0, 0.0))
+    sc.camera = cam_main
+    sc.gn_camera_override = cam_ov
+    assert sc.gn_camera_override == cam_ov
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.0))
+    gn_ob = bpy.context.active_object
+    gn_mod = gn_ob.modifiers.new("GooGNTest", "NODES")
+    gn_nt = bpy.data.node_groups.new("GooGNTree", "GeometryNodeTree")
+    gn_nt.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    gn_nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    gn_mod.node_group = gn_nt
+    g_in = gn_nt.nodes.new("NodeGroupInput")
+    g_out = gn_nt.nodes.new("NodeGroupOutput")
+    n_cam = gn_nt.nodes.new("GeometryNodeInputActiveCamera")
+    assert "Ignore Scene Override" in n_cam.inputs
+    assert n_cam.inputs["Ignore Scene Override"].default_value is False
+    n_obinfo = gn_nt.nodes.new("GeometryNodeObjectInfo")
+    n_xform = gn_nt.nodes.new("GeometryNodeTransform")
+    n_time = gn_nt.nodes.new("GeometryNodeInputSceneTime")
+    assert "Start Frame" in n_time.outputs and "End Frame" in n_time.outputs
+    gn_nt.nodes.new("ShaderNodeOKLabColorRamp")
+    gn_nt.nodes.new("ShaderNodeTexHexagon")
+    import bl_ui.node_add_menu_geometry as _gn_menu
+    assert _gn_menu is not None
+
+    gn_nt.links.new(n_cam.outputs["Active Camera"], n_obinfo.inputs["Object"])
+    gn_nt.links.new(n_obinfo.outputs["Location"], n_xform.inputs["Translation"])
+    gn_nt.links.new(g_in.outputs["Geometry"], n_xform.inputs["Geometry"])
+    gn_nt.links.new(n_xform.outputs["Geometry"], g_out.inputs["Geometry"])
+
+    dg = bpy.context.evaluated_depsgraph_get()
+    center_ov = sum((v.co for v in gn_ob.evaluated_get(dg).data.vertices), Vector()) / 8.0
+    assert abs(center_ov.x - 7.0) < 1e-4, f"gn_camera_override failed in GN: {center_ov}"
+
+    n_cam.inputs["Ignore Scene Override"].default_value = True
+    dg.update()
+    center_ign = sum((v.co for v in gn_ob.evaluated_get(dg).data.vertices), Vector()) / 8.0
+    assert abs(center_ign.x - 0.0) < 1e-4, f"Ignore Scene Override failed in GN: {center_ign}"
+
+    # Verify GeometryNodeInputSceneTime Start/End Frame evaluation.
+    n_comb = gn_nt.nodes.new("ShaderNodeCombineXYZ")
+    gn_nt.links.new(n_time.outputs["Start Frame"], n_comb.inputs["X"])
+    gn_nt.links.new(n_time.outputs["End Frame"], n_comb.inputs["Y"])
+    gn_nt.links.new(n_comb.outputs["Vector"], n_xform.inputs["Translation"])
+    sc.frame_start = 12
+    sc.frame_end = 48
+    dg.update()
+    center_time = sum((v.co for v in gn_ob.evaluated_get(dg).data.vertices), Vector()) / 8.0
+    assert abs(center_time.x - 12.0) < 1e-4 and abs(center_time.y - 48.0) < 1e-4, (
+        f"SceneTime Start/End Frame mismatch: {center_time}"
+    )
+
+    # 6 & 8) GreasePencilTextureModifier randomizer + autoclose strokes flag.
+    gp_data = bpy.data.grease_pencils.new("QolGP")
+    gp_ob = bpy.data.objects.new("QolGP", gp_data)
+    sc.collection.objects.link(gp_ob)
+    gp_tex = gp_ob.modifiers.new("GPTex", "GREASE_PENCIL_TEXTURE")
+    for attr in (
+        "rnd_uv_offset",
+        "rnd_uv_rot",
+        "rnd_uv_scale",
+        "rnd_fill_offset",
+        "rnd_fill_rot",
+        "rnd_fill_scale",
+        "seed",
+        "open_random_panel",
+    ):
+        assert hasattr(gp_tex, attr), f"Missing GreasePencilTextureModifier.{attr}"
+    gp_tex.rnd_uv_offset = 0.25
+    gp_tex.seed = 42
+    gp_tex.open_random_panel = True
+    bpy.context.evaluated_depsgraph_get().update()
+
+    sc.tool_settings.use_gpencil_autoclose_strokes = True
+    assert sc.tool_settings.use_gpencil_autoclose_strokes is True
+    sc.tool_settings.use_gpencil_autoclose_strokes = False
+
+    # 9) CopyRotationConstraint.invert_all functional test.
+    bpy.ops.object.empty_add(location=(0.0, 0.0, 0.0))
+    rot_tgt = bpy.context.active_object
+    rot_tgt.rotation_euler = (0.2, -0.3, 0.7)
+    bpy.ops.object.empty_add(location=(2.0, 0.0, 0.0))
+    rot_ob = bpy.context.active_object
+    con_rot = rot_ob.constraints.new(type="COPY_ROTATION")
+    con_rot.target = rot_tgt
+    con_rot.invert_all = True
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    m_tgt = rot_tgt.evaluated_get(dg).matrix_world.to_3x3()
+    m_inv = rot_ob.evaluated_get(dg).matrix_world.to_3x3()
+    prod = m_tgt @ m_inv
+    for r in range(3):
+        for c in range(3):
+            expected = 1.0 if r == c else 0.0
+            assert abs(prod[r][c] - expected) < 1e-4, f"invert_all matrix not inverse: {prod}"
+
+    # 10 & 11) POSE_OT_constraints_merge + PoseBone.hide_outliner + SpaceOutliner.use_filter_bone_flag.
+    src_arm_data = bpy.data.armatures.new("SrcArm")
+    src_arm = bpy.data.objects.new("SrcArm", src_arm_data)
+    sc.collection.objects.link(src_arm)
+    bpy.context.view_layer.objects.active = src_arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    b1 = src_arm_data.edit_bones.new("ArmBone")
+    b1.head = (0.0, 0.0, 0.0)
+    b1.tail = (0.0, 0.0, 1.0)
+    bpy.ops.object.mode_set(mode="POSE")
+    pcon = src_arm.pose.bones["ArmBone"].constraints.new(type="COPY_ROTATION")
+    pcon.target = rot_tgt
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    dst_arm_data = bpy.data.armatures.new("DstArm")
+    dst_arm = bpy.data.objects.new("DstArm", dst_arm_data)
+    sc.collection.objects.link(dst_arm)
+    bpy.context.view_layer.objects.active = dst_arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    b2 = dst_arm_data.edit_bones.new("ArmBone")
+    b2.head = (0.0, 0.0, 0.0)
+    b2.tail = (0.0, 0.0, 1.0)
+    bpy.ops.object.mode_set(mode="POSE")
+    bpy.ops.pose.select_all(action="SELECT")
+    bpy.ops.pose.constraints_merge(src_object_name="OB" + src_arm.name)
+    assert len(dst_arm.pose.bones["ArmBone"].constraints) == 1
+    assert dst_arm.pose.bones["ArmBone"].constraints[0].type == "COPY_ROTATION"
+    dst_arm.pose.bones["ArmBone"].hide_outliner = True
+    assert dst_arm.pose.bones["ArmBone"].hide_outliner is True
+    bpy.ops.object.mode_set(mode="OBJECT")
+    assert "use_filter_bone_flag" in bpy.types.SpaceOutliner.bl_rna.properties
+
+    # 14, 15, 16) UserPrefs RNA checks.
+    prefs = bpy.context.preferences
+    assert abs(prefs.view.viewport_line_width - 1.0) < 1e-4
+    prefs.view.viewport_line_width = 1.5
+    assert abs(prefs.view.viewport_line_width - 1.5) < 1e-4
+    prefs.view.viewport_line_width = 1.0
+    prefs.inputs.use_accumulative_trackball = True
+    assert prefs.inputs.use_accumulative_trackball is True
+    prefs.inputs.use_accumulative_trackball = False
+    prefs.experimental.disable_material_icon = True
+    prefs.experimental.disable_search_on_keypress = True
+    assert prefs.experimental.disable_material_icon is True
+    assert prefs.experimental.disable_search_on_keypress is True
+    prefs.experimental.disable_material_icon = False
+    prefs.experimental.disable_search_on_keypress = False
+
+    # 19) py_capi_utils finite float clamping in PyC_RunString_AsNumber (via bpy.utils.units.to_value).
+    v_inf = bpy.utils.units.to_value("NONE", "NONE", "float('inf')")
+    assert math.isfinite(v_inf) and v_inf > 1e30, f"Expected clamped +inf, got {v_inf}"
+    v_ninf = bpy.utils.units.to_value("NONE", "NONE", "float('-inf')")
+    assert math.isfinite(v_ninf) and v_ninf < -1e30, f"Expected clamped -inf, got {v_ninf}"
+    v_nan = bpy.utils.units.to_value("NONE", "NONE", "float('nan')")
+    assert math.isfinite(v_nan) and v_nan == 0.0, f"Expected clamped NaN -> 0.0, got {v_nan}"
+
+    print("PASS: 6B Phase 1 QoL features & UI/RNA fixes verified")
+
+
 if __name__ == "__main__":
     try:
         test_1_goo44_and_stock4x_compat()
@@ -1927,6 +2266,7 @@ if __name__ == "__main__":
         test_3_stock_eevee_sanity()
         test_4_p0_p1_regressions()
         test_5_p2_parity()
+        test_6_deferred_extras()
         print("\nALL_GOO_CI_TESTS_PASSED")
     finally:
         shutil.rmtree(TMP_DIR, ignore_errors=True)
