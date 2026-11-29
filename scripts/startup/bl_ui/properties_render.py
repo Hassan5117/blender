@@ -1341,6 +1341,16 @@ class RENDER_PT_goo_indirect_lighting(RenderButtonsPanel, Panel):
         col.prop(props, "indirect_light_intensity", text="Indirect Intensity")
         col.prop(props, "clamp_surface_indirect", text="Indirect Clamping")
 
+        col.separator()
+        op = col.operator("scene.light_cache_bake", text="Bake Indirect Lighting")
+        op.type = 'ALL'
+        op = col.operator("scene.light_cache_bake", text="Bake Cubemap Only")
+        op.type = 'CUBEMAPS'
+        col.operator("scene.light_cache_free", text="Delete Lighting Cache")
+
+        if props.gi_cache_info:
+            col.label(text=props.gi_cache_info)
+
 
 class RENDER_PT_goo_subsurface_scattering(RenderButtonsPanel, Panel):
     bl_label = "Subsurface Scattering"

@@ -129,14 +129,26 @@ void Instance::init()
     world_color_ = float4(0.0f, 0.0f, 0.0f, 1.0f);
   }
 
-  is_image_render_ = draw_ctx->is_scene_render();
-  is_viewport_image_render_ = draw_ctx->is_viewport_image_render();
-  is_viewport_compositor_enabled_ = !is_image_render_ && draw_ctx->is_viewport_compositor_enabled();
-  film_transparent_ = (scene != nullptr) && (scene->r.alphamode == R_ALPHAPREMUL) &&
-                      (is_image_render_ || draw_ctx->v3d == nullptr ||
-                       draw_ctx->v3d->shading.type == OB_RENDER);
+  if (is_light_bake_) {
+    is_image_render_ = false;
+    is_viewport_image_render_ = false;
+    is_viewport_compositor_enabled_ = false;
+    film_transparent_ = false;
+    output_extent_ = int2(64);
+    render_extent_ = int2(64);
+    overscan_px_ = 0;
+  }
+  else {
+    is_image_render_ = draw_ctx->is_scene_render();
+    is_viewport_image_render_ = draw_ctx->is_viewport_image_render();
+    is_viewport_compositor_enabled_ = !is_image_render_ &&
+                                      draw_ctx->is_viewport_compositor_enabled();
+    film_transparent_ = (scene != nullptr) && (scene->r.alphamode == R_ALPHAPREMUL) &&
+                        (is_image_render_ || draw_ctx->v3d == nullptr ||
+                         draw_ctx->v3d->shading.type == OB_RENDER);
 
-  compute_extents(scene, int2(draw_ctx->viewport_size_get()));
+    compute_extents(scene, int2(draw_ctx->viewport_size_get()));
+  }
   bloom.init(scene, render_extent_);
 }
 
@@ -153,12 +165,12 @@ void Instance::begin_sync()
   scene_color_ptr_ = nullptr;
   materials.begin_sync();
 
-  const bool deferred_compile = !is_image_render_ && !is_viewport_image_render_;
+  const bool deferred_compile = use_deferred_compile();
   const ViewLayer *vl = draw_ctx->view_layer;
 
   LookdevParameters lookdev_params;
   bool use_lookdev_world = false;
-  if (!is_image_render_ && draw_ctx->v3d != nullptr &&
+  if (!is_image_render_ && !is_light_bake_ && draw_ctx->v3d != nullptr &&
       (vl == nullptr || vl->world_override == nullptr))
   {
     lookdev_params = LookdevParameters(draw_ctx->v3d);
@@ -190,7 +202,7 @@ void Instance::begin_sync()
   }
   prev_lookdev_params_ = lookdev_params;
 
-  use_scene_lights_ = is_image_render_ || (draw_ctx->v3d == nullptr) ||
+  use_scene_lights_ = is_image_render_ || is_light_bake_ || (draw_ctx->v3d == nullptr) ||
                       V3D_USES_SCENE_LIGHTS(draw_ctx->v3d);
   if (assign_if_different(prev_use_scene_lights_, use_scene_lights_)) {
     probes.mark_dirty();
@@ -205,10 +217,11 @@ void Instance::begin_sync()
       (draw_ctx->v3d && (!draw_ctx->rv3d || draw_ctx->rv3d->persp != RV3D_CAMOB)) ?
           draw_ctx->v3d->clip_end :
           100.0f;
+  const bool pass_is_image_render = is_image_render_ && !is_light_bake_;
   render_passes.init(draw_ctx->scene,
                      vl,
                      draw_ctx->v3d,
-                     is_image_render_,
+                     pass_is_image_render,
                      world_color_,
                      has_world_shader_,
                      use_sky_,
@@ -216,13 +229,18 @@ void Instance::begin_sync()
                      is_viewport_compositor_enabled_);
   lights.begin_sync(
       draw_ctx->scene, world_color_, render_passes.ao_pass_enabled() ? render_passes.ao_distance() : 0.0f);
-  probes.begin_sync(draw_ctx->scene, lookdev_params, has_world_shader_, use_sky_);
-  ssr.init_buffers(render_extent_, probes.ssr_enabled(), probes, lights);
+  probes.begin_sync(draw_ctx->scene,
+                    lookdev_params,
+                    has_world_shader_,
+                    use_sky_,
+                    is_image_render_,
+                    is_light_bake_);
+  ssr.init_buffers(render_extent_, !is_light_bake_ && probes.ssr_enabled(), probes, lights);
   sss.begin_sync(probes);
-  motion_blur.begin_sync(draw_ctx->scene, vl, is_image_render_);
+  motion_blur.begin_sync(draw_ctx->scene, vl, pass_is_image_render);
   volume.begin_sync(
       draw_ctx->scene, world, materials, probes, lights, render_extent_, deferred_compile);
-  render_passes.begin_sync(vl, is_image_render_);
+  render_passes.begin_sync(vl, pass_is_image_render);
 
   if (dummy_depth_tx_.ensure_2d(gpu::TextureFormat::SFLOAT_32_DEPTH,
                                 int2(1),
@@ -540,7 +558,7 @@ void Instance::sync_curves_object(ObjectRef &ob_ref,
                                   ResourceHandleRange handle)
 {
   Object *ob = ob_ref.object;
-  const bool deferred_compile = !is_image_render_ && !is_viewport_image_render_;
+  const bool deferred_compile = use_deferred_compile();
   const bool cast_shadows = (ob->visibility_flag & OB_HIDE_SHADOW) == 0 &&
                             lights.shadows_enabled();
 
@@ -748,7 +766,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
                             lights.shadows_enabled();
 
   /* Node-tree materials. */
-  const bool deferred_compile = !is_image_render_ && !is_viewport_image_render_;
+  const bool deferred_compile = use_deferred_compile();
   Material *mat_override = draw_ctx->view_layer ? draw_ctx->view_layer->mat_override : nullptr;
   const int mat_count = BKE_object_material_used_with_fallback_eval(*ob);
   Vector<GPUMaterial *> gpumats(mat_count, nullptr);
@@ -904,10 +922,33 @@ void Instance::end_sync()
   probes.set_sss_active(sss.enabled());
   render_passes.end_sync();
 
-  if (materials.queued_count > 0 && !is_image_render_ && !is_viewport_image_render_) {
+  if (materials.queued_count > 0 && use_deferred_compile()) {
     /* Keep redrawing until all materials are compiled. */
     DRW_viewport_request_redraw();
   }
+}
+
+LightCache *Instance::bake_light_cache(Manager &manager,
+                                       const LightCache *prev_cache,
+                                       bool bake_volumes)
+{
+  lights.set_sample_params(0, float2(0.0f), false);
+  lights.render_shadows(manager, 0, float2(0.0f));
+  prepass_depth_ptr_ = dummy_depth_tx_;
+  gtao_horizon_ptr_ = dummy_horizon_tx_;
+  scene_color_ptr_ = dummy_color_tx_;
+  probes.set_sss_active(false);
+  probes.capture_for_bake(manager,
+                          has_world_shader_ ? &world_capture_ps_ : nullptr,
+                          prepass_ps_,
+                          surface_ps_,
+                          blend_ps_,
+                          has_blend_draws_,
+                          has_world_shader_,
+                          use_sky_,
+                          world_color_,
+                          bake_volumes);
+  return probes.readback_to_lightcache(prev_cache, !bake_volumes);
 }
 
 void Instance::render_single_sample(Manager &manager,

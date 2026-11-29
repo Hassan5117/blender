@@ -8,10 +8,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+
+#include "MEM_guardedalloc.h"
 
 #include "BLI_math_geom.h"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
+
+#include "BKE_lightprobe.h"
 
 #include "DNA_lightprobe_types.h"
 #include "DNA_object_types.h"
@@ -67,6 +72,7 @@ static float4x4 goo_cubeface_mat(int face)
 void ProbeModule::ensure_static_textures(int env_res, int env_layers)
 {
   const eGPUTextureUsage mip_usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE;
+  const eGPUTextureUsage env_usage = mip_usage | GPU_TEXTURE_USAGE_HOST_READ;
 
   if (dummy_env_tx_.ensure_2d_array(
           gpu::TextureFormat::SFLOAT_16_16_16_16, int2(1), 1, mip_usage, nullptr, 1))
@@ -87,7 +93,7 @@ void ProbeModule::ensure_static_textures(int env_res, int env_layers)
   const bool resized = env_probe_tx_.ensure_2d_array(gpu::TextureFormat::SFLOAT_16_16_16_16,
                                                      int2(env_res),
                                                      std::max(1, env_layers),
-                                                     mip_usage,
+                                                     env_usage,
                                                      nullptr,
                                                      GOO_ENV_MIPS);
   if (resized) {
@@ -99,6 +105,8 @@ void ProbeModule::ensure_static_textures(int env_res, int env_layers)
     GPU_texture_mipmap_mode(env_probe_tx_, true, true);
     static_probes_captured_ = false;
     probes_dirty_ = true;
+    loaded_cache_ptr_ = nullptr;
+    loaded_cache_rev_ = 0;
     env_probe_ptr_ = env_probe_tx_;
   }
   else {
@@ -111,6 +119,61 @@ void ProbeModule::ensure_static_textures(int env_res, int env_layers)
   if (planar_ptr_ == nullptr) {
     planar_ptr_ = dummy_planar_tx_;
   }
+}
+
+bool ProbeModule::is_valid_baked_cache(const LightCache *lcache)
+{
+  if (lcache == nullptr || lcache->version != LIGHTCACHE_GOO_OCT_SH_VERSION ||
+      (lcache->flag & LIGHTCACHE_BAKED) == 0 ||
+      (lcache->flag & (LIGHTCACHE_BAKING | LIGHTCACHE_INVALID | LIGHTCACHE_NOT_USABLE)) != 0)
+  {
+    return false;
+  }
+  if (lcache->cube_len < 1 || lcache->ref_res < 16 || lcache->mips_len != GOO_ENV_MIPS - 1) {
+    return false;
+  }
+  if (lcache->cube_tx.data == nullptr || lcache->cube_tx.data_type != LIGHTCACHETEX_HALF ||
+      lcache->cube_tx.components != 4 || lcache->cube_tx.tex_size[0] != lcache->ref_res ||
+      lcache->cube_tx.tex_size[1] != lcache->ref_res ||
+      lcache->cube_tx.tex_size[2] != lcache->cube_len)
+  {
+    return false;
+  }
+  if (lcache->cube_mips == nullptr) {
+    return false;
+  }
+  for (int i = 0; i < lcache->mips_len; i++) {
+    const int expected_res = std::max(lcache->ref_res >> (i + 1), 1);
+    const LightCacheTexture &mip = lcache->cube_mips[i];
+    if (mip.data == nullptr || mip.data_type != LIGHTCACHETEX_HALF || mip.components != 4 ||
+        mip.tex_size[0] != expected_res || mip.tex_size[1] != expected_res ||
+        mip.tex_size[2] != lcache->cube_len)
+    {
+      return false;
+    }
+  }
+  if (lcache->grid_tx.data == nullptr || lcache->grid_tx.data_type != LIGHTCACHETEX_FLOAT ||
+      lcache->grid_tx.components != 4 || lcache->grid_tx.tex_size[0] < 1 ||
+      lcache->grid_tx.tex_size[0] > GOO_MAX_VOLUME_SH_CELLS || lcache->grid_tx.tex_size[1] != 9)
+  {
+    return false;
+  }
+  return true;
+}
+
+void ProbeModule::upload_baked_cache(const LightCache &lcache)
+{
+  GPU_texture_update_mipmap(env_probe_tx_, 0, GPU_DATA_HALF_FLOAT, lcache.cube_tx.data);
+  for (int m = 1; m < GOO_ENV_MIPS; m++) {
+    GPU_texture_update_mipmap(env_probe_tx_, m, GPU_DATA_HALF_FLOAT, lcache.cube_mips[m - 1].data);
+  }
+
+  std::memset(volume_sh_buf_.data(), 0, size_t(GOO_MAX_VOLUME_SH_CELLS) * sizeof(GooSHL2));
+  const int cells = std::min(lcache.grid_tx.tex_size[0], GOO_MAX_VOLUME_SH_CELLS);
+  std::memcpy(volume_sh_buf_.data(), lcache.grid_tx.data, size_t(cells) * sizeof(GooSHL2));
+  volume_sh_buf_.push_update();
+
+  GPU_memory_barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_STORAGE);
 }
 
 void ProbeModule::init_compute_passes()
@@ -168,20 +231,42 @@ void ProbeModule::init_compute_passes()
 void ProbeModule::begin_sync(const Scene *scene,
                              const LookdevParameters &lookdev_params,
                              bool has_world_shader,
-                             bool use_sky)
+                             bool use_sky,
+                             bool is_image_render,
+                             bool ignore_baked_cache)
 {
   spheres_.clear();
   planars_.clear();
   volumes_.clear();
 
-  const int raw_cube_res = scene ? std::clamp(scene->eevee.gi_cubemap_resolution, 64, 1024) : 512;
-  env_oct_res_ = std::clamp(raw_cube_res / 2, 128, 512);
-  /* Ensure power of two >= 128 so GOO_ENV_MIPS (6) mips divide cleanly down to >= 4px. */
-  int pot = 128;
-  while (pot * 2 <= env_oct_res_ && pot < 512) {
-    pot *= 2;
+  const LightCache *lcache = (!ignore_baked_cache && scene != nullptr) ?
+                                 scene->eevee.light_cache_data :
+                                 nullptr;
+  const bool allow_baked = (is_image_render || lookdev_params.show_scene_world) &&
+                           is_valid_baked_cache(lcache);
+  const bool was_using_baked = using_baked_cache_;
+  using_baked_cache_ = allow_baked;
+  scene_light_cache_ = allow_baked ? lcache : nullptr;
+  if (was_using_baked && !using_baked_cache_) {
+    loaded_cache_ptr_ = nullptr;
+    loaded_cache_rev_ = 0;
+    static_probes_captured_ = false;
+    probes_dirty_ = true;
   }
-  env_oct_res_ = pot;
+
+  if (using_baked_cache_) {
+    env_oct_res_ = lcache->ref_res;
+  }
+  else {
+    const int raw_cube_res = scene ? std::clamp(scene->eevee.gi_cubemap_resolution, 64, 1024) : 512;
+    env_oct_res_ = std::clamp(raw_cube_res / 2, 128, 512);
+    /* Ensure power of two >= 128 so GOO_ENV_MIPS (6) mips divide cleanly down to >= 4px. */
+    int pot = 128;
+    while (pot * 2 <= env_oct_res_ && pot < 512) {
+      pot *= 2;
+    }
+    env_oct_res_ = pot;
+  }
 
   if (!buffers_initialized_) {
     volume_sh_buf_.clear_to_zero();
@@ -238,7 +323,10 @@ void ProbeModule::begin_sync(const Scene *scene,
   probe_buf_.indirect_params = float4(
       firefly, indirect_intensity_, indirect_clamp_, float(GOO_ENV_MIPS));
   probe_buf_.lookdev_params = float4(
-      bg_opacity, bg_blur_lod, is_lookdev_bg ? 1.0f : 0.0f, has_world_ibl_ ? 1.0f : 0.0f);
+      bg_opacity,
+      bg_blur_lod,
+      is_lookdev_bg ? 1.0f : 0.0f,
+      (has_world_ibl_ || (using_baked_cache_ && use_sky)) ? 1.0f : 0.0f);
   probe_buf_.sss_params = float4(
       float(scene ? std::clamp(scene->eevee.sss_samples, 1, 32) : 7),
       scene ? std::clamp(scene->eevee.sss_jitter_threshold, 0.0f, 1.0f) : 0.3f,
@@ -251,9 +339,11 @@ void ProbeModule::begin_sync(const Scene *scene,
   probe_buf_.ssr_flags = ssr_flags;
   probe_buf_.env_oct_res = env_oct_res_;
 
-  const int cur_layers = env_probe_tx_.gpu_texture() ?
-                             std::max(1, GPU_texture_depth(env_probe_tx_)) :
-                             1;
+  const int cur_layers = using_baked_cache_ ?
+                             scene_light_cache_->cube_len :
+                             (env_probe_tx_.gpu_texture() ?
+                                  std::max(1, GPU_texture_depth(env_probe_tx_)) :
+                                  1);
   ensure_static_textures(env_oct_res_, cur_layers);
 
   init_compute_passes();
@@ -402,7 +492,10 @@ void ProbeModule::end_sync()
                      return a.volume < b.volume;
                    });
 
-  for (int i : spheres_.index_range()) {
+  const int max_sphere_count = using_baked_cache_ ?
+                                   std::min(int(spheres_.size()), scene_light_cache_->cube_len - 1) :
+                                   int(spheres_.size());
+  for (int i = 0; i < max_sphere_count; i++) {
     const SyncedSphereProbe &src = spheres_[i];
     GooSphereProbeData &dst = sphere_buf_[i];
     dst.world_to_influence = src.world_to_influence;
@@ -411,14 +504,18 @@ void ProbeModule::end_sync()
     dst.params = int4(i + 1, src.influence_shape, src.parallax_shape, src.custom_parallax ? 1 : 0);
     dst.extra = float4(src.intensity, src.parallax_distance, src.distinf, src.volume);
   }
-  probe_buf_.sphere_probe_count = int(spheres_.size());
+  probe_buf_.sphere_probe_count = max_sphere_count;
 
   /* Assign volume SH buffer offsets, reserving slot 0 for the World SH. */
+  const int max_sh_cells = using_baked_cache_ ?
+                               std::min(GOO_MAX_VOLUME_SH_CELLS,
+                                        scene_light_cache_->grid_tx.tex_size[0]) :
+                               GOO_MAX_VOLUME_SH_CELLS;
   int sh_offset = 1;
   int total_volume_count = 0;
   for (int i : volumes_.index_range()) {
     SyncedVolumeProbe &src = volumes_[i];
-    const int remaining = GOO_MAX_VOLUME_SH_CELLS - sh_offset;
+    const int remaining = max_sh_cells - sh_offset;
     if (remaining <= 0) {
       break;
     }
@@ -438,7 +535,7 @@ void ProbeModule::end_sync()
       }
     }
     const int64_t cells = cell_count(res);
-    if (cells > int64_t(remaining) || sh_offset + cells > GOO_MAX_VOLUME_SH_CELLS) {
+    if (cells > int64_t(remaining) || sh_offset + cells > max_sh_cells) {
       break;
     }
     src.res = res;
@@ -451,16 +548,31 @@ void ProbeModule::end_sync()
     dst.params = float4(src.falloff, src.intensity, src.normal_bias, src.view_bias);
   }
   volumes_.resize(total_volume_count);
+  synced_sh_cell_count_ = sh_offset;
   probe_buf_.volume_probe_count = total_volume_count;
   probe_buf_.planar_probe_count = int(planars_.size());
 
-  ensure_static_textures(env_oct_res_, 1 + int(spheres_.size()));
+  if (using_baked_cache_) {
+    ensure_static_textures(scene_light_cache_->ref_res, scene_light_cache_->cube_len);
+    const uint64_t rev = BKE_lightcache_revision_get();
+    if (loaded_cache_ptr_ != scene_light_cache_ || loaded_cache_rev_ != rev) {
+      upload_baked_cache(*scene_light_cache_);
+      loaded_cache_ptr_ = scene_light_cache_;
+      loaded_cache_rev_ = rev;
+    }
+    static_probes_captured_ = true;
+    probes_dirty_ = false;
+    env_probe_ptr_ = env_probe_tx_;
+  }
+  else {
+    ensure_static_textures(env_oct_res_, 1 + int(spheres_.size()));
 
-  const int cur_hash = int(spheres_.size()) * 131 + int(planars_.size()) * 17 +
-                         total_volume_count * 7 + env_oct_res_;
-  if (cur_hash != prev_probe_hash_) {
-    prev_probe_hash_ = cur_hash;
-    probes_dirty_ = true;
+    const int cur_hash = int(spheres_.size()) * 131 + int(planars_.size()) * 17 +
+                           total_volume_count * 7 + env_oct_res_;
+    if (cur_hash != prev_probe_hash_) {
+      prev_probe_hash_ = cur_hash;
+      probes_dirty_ = true;
+    }
   }
 
   probe_buf_.push_update();
@@ -506,21 +618,17 @@ void ProbeModule::dispatch_cubemap_to_sh(Manager &manager,
   GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
 }
 
-void ProbeModule::capture_world_and_static_probes(Manager &manager,
-                                                  PassSimple *world_capture_pass,
-                                                  PassMain &prepass_ps,
-                                                  PassMain &surface_ps,
-                                                  PassMain &blend_ps,
-                                                  bool has_blend_draws,
-                                                  bool has_world_shader,
-                                                  bool use_sky,
-                                                  float4 world_clear_color,
-                                                  bool force_recapture)
+void ProbeModule::capture_probes_internal(Manager &manager,
+                                          PassSimple *world_capture_pass,
+                                          PassMain &prepass_ps,
+                                          PassMain &surface_ps,
+                                          PassMain &blend_ps,
+                                          bool has_blend_draws,
+                                          bool has_world_shader,
+                                          bool use_sky,
+                                          float4 world_clear_color,
+                                          bool capture_volumes)
 {
-  if (!force_recapture && static_probes_captured_ && !probes_dirty_) {
-    return;
-  }
-
   ensure_static_textures(env_oct_res_, 1 + int(spheres_.size()));
 
   /* Avoid read-write hazards: while capturing world/static probes, shaders read dummy env/planar. */
@@ -605,7 +713,7 @@ void ProbeModule::capture_world_and_static_probes(Manager &manager,
   }
 
   /* 3. Capture Irradiance Volume Probe grids into SH cells (offsets >= 1). */
-  if (!volumes_.is_empty()) {
+  if (capture_volumes && !volumes_.is_empty()) {
     const int vol_cube_res = 32;
     vol_capture_cube_tx_.ensure_cube(
         gpu::TextureFormat::SFLOAT_16_16_16_16, vol_cube_res, cube_usage);
@@ -662,6 +770,131 @@ void ProbeModule::capture_world_and_static_probes(Manager &manager,
   probe_buf_.push_update();
   static_probes_captured_ = true;
   probes_dirty_ = false;
+}
+
+void ProbeModule::capture_world_and_static_probes(Manager &manager,
+                                                  PassSimple *world_capture_pass,
+                                                  PassMain &prepass_ps,
+                                                  PassMain &surface_ps,
+                                                  PassMain &blend_ps,
+                                                  bool has_blend_draws,
+                                                  bool has_world_shader,
+                                                  bool use_sky,
+                                                  float4 world_clear_color,
+                                                  bool force_recapture)
+{
+  if (using_baked_cache_) {
+    return;
+  }
+  if (!force_recapture && static_probes_captured_ && !probes_dirty_) {
+    return;
+  }
+  capture_probes_internal(manager,
+                          world_capture_pass,
+                          prepass_ps,
+                          surface_ps,
+                          blend_ps,
+                          has_blend_draws,
+                          has_world_shader,
+                          use_sky,
+                          world_clear_color,
+                          true);
+}
+
+void ProbeModule::capture_for_bake(Manager &manager,
+                                   PassSimple *world_capture_pass,
+                                   PassMain &prepass_ps,
+                                   PassMain &surface_ps,
+                                   PassMain &blend_ps,
+                                   bool has_blend_draws,
+                                   bool has_world_shader,
+                                   bool use_sky,
+                                   float4 world_clear_color,
+                                   bool bake_volumes)
+{
+  capture_probes_internal(manager,
+                          world_capture_pass,
+                          prepass_ps,
+                          surface_ps,
+                          blend_ps,
+                          has_blend_draws,
+                          has_world_shader,
+                          use_sky,
+                          world_clear_color,
+                          bake_volumes);
+}
+
+LightCache *ProbeModule::readback_to_lightcache(const LightCache *prev_cache,
+                                                bool keep_prev_volumes)
+{
+  GPU_memory_barrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS |
+                     GPU_BARRIER_SHADER_STORAGE);
+  GPU_finish();
+  volume_sh_buf_.read();
+
+  const int cube_len = 1 + int(spheres_.size());
+  const int mips_len = GOO_ENV_MIPS - 1;
+
+  int total_sh_cells = 1;
+  int grid_len = 0;
+  bool has_grid = false;
+  const bool prev_valid = keep_prev_volumes && is_valid_baked_cache(prev_cache);
+  if (prev_valid) {
+    total_sh_cells = std::clamp(prev_cache->grid_tx.tex_size[0], 1, GOO_MAX_VOLUME_SH_CELLS);
+    grid_len = prev_cache->grid_len;
+    has_grid = (prev_cache->flag & LIGHTCACHE_GRID_READY) != 0;
+  }
+  else if (!keep_prev_volumes) {
+    total_sh_cells = std::clamp(synced_sh_cell_count_, 1, GOO_MAX_VOLUME_SH_CELLS);
+    grid_len = int(volumes_.size());
+    has_grid = !volumes_.is_empty();
+  }
+
+  LightCache *lcache = BKE_lightcache_create(cube_len, grid_len, mips_len);
+  lcache->ref_res = env_oct_res_;
+  lcache->flag = LIGHTCACHE_BAKED | LIGHTCACHE_CUBE_READY |
+                 (has_grid ? LIGHTCACHE_GRID_READY : eLightCache_Flag(0));
+
+  lcache->cube_tx.data = static_cast<char *>(
+      GPU_texture_read(env_probe_tx_, GPU_DATA_HALF_FLOAT, 0));
+  lcache->cube_tx.tex_size[0] = env_oct_res_;
+  lcache->cube_tx.tex_size[1] = env_oct_res_;
+  lcache->cube_tx.tex_size[2] = cube_len;
+  lcache->cube_tx.data_type = LIGHTCACHETEX_HALF;
+  lcache->cube_tx.components = 4;
+
+  for (int m = 1; m < GOO_ENV_MIPS; m++) {
+    const int mip_res = std::max(env_oct_res_ >> m, 1);
+    LightCacheTexture &mip = lcache->cube_mips[m - 1];
+    mip.data = static_cast<char *>(GPU_texture_read(env_probe_tx_, GPU_DATA_HALF_FLOAT, m));
+    mip.tex_size[0] = mip_res;
+    mip.tex_size[1] = mip_res;
+    mip.tex_size[2] = cube_len;
+    mip.data_type = LIGHTCACHETEX_HALF;
+    mip.components = 4;
+  }
+
+  float *sh_data = MEM_new_array_zeroed<float>(size_t(total_sh_cells) * 9 * 4, __func__);
+  std::memcpy(sh_data, volume_sh_buf_.data(), sizeof(GooSHL2));
+  if (total_sh_cells > 1) {
+    if (prev_valid) {
+      std::memcpy(sh_data + 9 * 4,
+                  prev_cache->grid_tx.data + sizeof(GooSHL2),
+                  size_t(total_sh_cells - 1) * sizeof(GooSHL2));
+    }
+    else {
+      std::memcpy(
+          sh_data + 9 * 4, volume_sh_buf_.data() + 1, size_t(total_sh_cells - 1) * sizeof(GooSHL2));
+    }
+  }
+  lcache->grid_tx.data = reinterpret_cast<char *>(sh_data);
+  lcache->grid_tx.tex_size[0] = total_sh_cells;
+  lcache->grid_tx.tex_size[1] = 9;
+  lcache->grid_tx.tex_size[2] = 1;
+  lcache->grid_tx.data_type = LIGHTCACHETEX_FLOAT;
+  lcache->grid_tx.components = 4;
+
+  return lcache;
 }
 
 void ProbeModule::capture_planar_probes(Manager &manager,

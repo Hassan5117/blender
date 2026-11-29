@@ -100,6 +100,7 @@
 #include "RE_pipeline.h"
 
 #include "engines/eevee/eevee_lightcache.hh"
+#include "engines/goo/goo_lightcache.hh"
 
 #include "render_intern.hh" /* own include */
 
@@ -1709,6 +1710,159 @@ void OBJECT_OT_lightprobe_cache_free(wmOperatorType *ot)
                           LIGHTCACHE_SUBSET_SELECTED,
                           "Subset",
                           "Subset of probes to update");
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Scene Light Cache Bake / Free Operators (Goo Engine)
+ * \{ */
+
+enum {
+  GOO_LIGHTCACHE_BAKE_ALL = 0,
+  GOO_LIGHTCACHE_BAKE_DIRTY = 1,
+  GOO_LIGHTCACHE_BAKE_CUBEMAPS = 2,
+};
+
+static wmOperatorStatus scene_light_cache_bake_exec(bContext *C, wmOperator *op)
+{
+  ViewLayer *view_layer = CTX_data_view_layer(C);
+  Main *bmain = CTX_data_main(C);
+  Scene *scene = CTX_data_scene(C);
+
+  G.is_break = false;
+
+  const int type = RNA_enum_get(op->ptr, "type");
+  const bool bake_volumes = (type != GOO_LIGHTCACHE_BAKE_CUBEMAPS);
+
+  std::string report;
+  void *rj = GOO_lightbake_job_data_alloc(
+      bmain, view_layer, scene, bake_volumes, report, scene->r.cfra);
+  wmJobWorkerStatus worker_status = {};
+  GOO_lightbake_job(rj, &worker_status);
+  GOO_lightbake_update(rj);
+  GOO_lightbake_job_data_free(rj);
+
+  if (!report.empty()) {
+    BKE_report(op->reports, RPT_ERROR, report.c_str());
+    return OPERATOR_CANCELLED;
+  }
+
+  WM_event_add_notifier(C, NC_SCENE | ND_RENDER_OPTIONS, scene);
+  return OPERATOR_FINISHED;
+}
+
+static wmOperatorStatus scene_light_cache_bake_invoke(bContext *C,
+                                                      wmOperator *op,
+                                                      const wmEvent * /*event*/)
+{
+  wmWindowManager *wm = CTX_wm_manager(C);
+  wmWindow *win = CTX_wm_window(C);
+  if (G.background || win == nullptr || wm == nullptr) {
+    return scene_light_cache_bake_exec(C, op);
+  }
+
+  ViewLayer *view_layer = CTX_data_view_layer(C);
+  Main *bmain = CTX_data_main(C);
+  Scene *scene = CTX_data_scene(C);
+
+  const int type = RNA_enum_get(op->ptr, "type");
+  const bool bake_volumes = (type != GOO_LIGHTCACHE_BAKE_CUBEMAPS);
+  const int delay = RNA_int_get(op->ptr, "delay");
+
+  BakeOperatorData *data = MEM_new<BakeOperatorData>(__func__);
+  data->scene = scene;
+  data->report = "";
+
+  wmJob *wm_job = GOO_lightbake_job_create(
+      wm, win, bmain, view_layer, scene, bake_volumes, data->report, delay, scene->r.cfra);
+  if (wm_job == nullptr) {
+    MEM_delete(data);
+    BKE_report(op->reports, RPT_WARNING, "Cannot bake light cache while rendering");
+    return OPERATOR_CANCELLED;
+  }
+
+  WM_event_add_modal_handler(C, op);
+  op->customdata = static_cast<void *>(data);
+  WM_jobs_start(wm, wm_job);
+  WM_cursor_wait(false);
+
+  return OPERATOR_RUNNING_MODAL;
+}
+
+static void scene_light_cache_bake_cancel(bContext *C, wmOperator *op)
+{
+  wmWindowManager *wm = CTX_wm_manager(C);
+  BakeOperatorData *data = static_cast<BakeOperatorData *>(op->customdata);
+  if (data != nullptr) {
+    WM_jobs_kill_type(wm, data->scene, WM_JOB_TYPE_LIGHT_BAKE);
+    MEM_delete(data);
+    op->customdata = nullptr;
+  }
+}
+
+void SCENE_OT_light_cache_bake(wmOperatorType *ot)
+{
+  static const EnumPropertyItem bake_type_items[] = {
+      {GOO_LIGHTCACHE_BAKE_ALL,
+       "ALL",
+       0,
+       "All",
+       "Bake all indirect lighting (world, reflection cubemaps, and irradiance volumes)"},
+      {GOO_LIGHTCACHE_BAKE_DIRTY, "DIRTY", 0, "Dirty", "Re-bake indirect lighting cache"},
+      {GOO_LIGHTCACHE_BAKE_CUBEMAPS,
+       "CUBEMAPS",
+       0,
+       "Cubemaps Only",
+       "Bake world and reflection cubemaps while preserving existing volume irradiance"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  ot->name = "Bake Indirect Lighting";
+  ot->idname = "SCENE_OT_light_cache_bake";
+  ot->description = "Bake indirect lighting into the scene light cache";
+
+  ot->poll = ED_operator_scene_editable;
+  ot->invoke = scene_light_cache_bake_invoke;
+  ot->modal = lightprobe_cache_bake_modal;
+  ot->cancel = scene_light_cache_bake_cancel;
+  ot->exec = scene_light_cache_bake_exec;
+
+  ot->prop = RNA_def_enum(
+      ot->srna, "type", bake_type_items, GOO_LIGHTCACHE_BAKE_ALL, "Type", "Light cache bake mode");
+  RNA_def_property_flag(ot->prop, PROP_SKIP_SAVE);
+
+  RNA_def_int(
+      ot->srna, "delay", 0, 0, 2000, "Delay", "Delay in millisecond before baking starts", 0, 2000);
+}
+
+static wmOperatorStatus scene_light_cache_free_exec(bContext *C, wmOperator * /*op*/)
+{
+  Scene *scene = CTX_data_scene(C);
+  wmWindowManager *wm = CTX_wm_manager(C);
+  if (wm != nullptr) {
+    WM_jobs_kill_type(wm, scene, WM_JOB_TYPE_LIGHT_BAKE);
+  }
+
+  BKE_lightcache_free(scene->eevee.light_cache_data);
+  scene->eevee.light_cache_data = nullptr;
+  BKE_scene_lightcache_info_update(&scene->eevee);
+
+  DEG_id_tag_update(&scene->id, ID_RECALC_SYNC_TO_EVAL);
+  WM_event_add_notifier(C, NC_SCENE | ND_RENDER_OPTIONS, scene);
+
+  return OPERATOR_FINISHED;
+}
+
+void SCENE_OT_light_cache_free(wmOperatorType *ot)
+{
+  ot->name = "Delete Lighting Cache";
+  ot->idname = "SCENE_OT_light_cache_free";
+  ot->description = "Delete baked indirect lighting cache from the scene";
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+
+  ot->poll = ED_operator_scene_editable;
+  ot->exec = scene_light_cache_free_exec;
 }
 
 /** \} */

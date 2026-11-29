@@ -21,6 +21,7 @@
 #include "goo_shader_shared.hh"
 
 namespace blender {
+struct LightCache;
 struct Object;
 struct Scene;
 }  // namespace blender
@@ -82,7 +83,7 @@ class ProbeModule {
       "GooPlanarProbeData"};
   StorageArrayBuffer<GooVolumeProbeData, GOO_MAX_VOLUME_PROBES> volume_buf_ = {
       "GooVolumeProbeData"};
-  StorageArrayBuffer<GooSHL2, GOO_MAX_VOLUME_SH_CELLS, true> volume_sh_buf_ = {"GooVolumeSHL2"};
+  StorageArrayBuffer<GooSHL2, GOO_MAX_VOLUME_SH_CELLS, false> volume_sh_buf_ = {"GooVolumeSHL2"};
 
   Texture env_probe_tx_ = {"goo.env_probe_tx"};
   Texture planar_tx_ = {"goo.planar_tx"};
@@ -140,6 +141,25 @@ class ProbeModule {
   bool ssr_changed_ = false;
   bool buffers_initialized_ = false;
 
+  const LightCache *scene_light_cache_ = nullptr;
+  const LightCache *loaded_cache_ptr_ = nullptr;
+  uint64_t loaded_cache_rev_ = 0;
+  bool using_baked_cache_ = false;
+  int synced_sh_cell_count_ = 1;
+
+  static bool is_valid_baked_cache(const LightCache *lcache);
+  void upload_baked_cache(const LightCache &lcache);
+  void capture_probes_internal(Manager &manager,
+                               PassSimple *world_capture_pass,
+                               PassMain &prepass_ps,
+                               PassMain &surface_ps,
+                               PassMain &blend_ps,
+                               bool has_blend_draws,
+                               bool has_world_shader,
+                               bool use_sky,
+                               float4 world_clear_color,
+                               bool capture_volumes);
+
   void ensure_static_textures(int env_res, int env_layers);
   void init_compute_passes();
   void dispatch_cubemap_to_oct(Manager &manager, gpu::Texture *cube_tx, int dst_layer);
@@ -149,7 +169,9 @@ class ProbeModule {
   void begin_sync(const Scene *scene,
                   const LookdevParameters &lookdev_params,
                   bool has_world_shader,
-                  bool use_sky);
+                  bool use_sky,
+                  bool is_image_render,
+                  bool ignore_baked_cache = false);
   void probe_sync(const Object *ob);
   void end_sync();
 
@@ -164,6 +186,21 @@ class ProbeModule {
                                        bool use_sky,
                                        float4 world_clear_color,
                                        bool force_recapture);
+
+  /** Capture probes unconditionally for disk-serialized LightCache baking. */
+  void capture_for_bake(Manager &manager,
+                        PassSimple *world_capture_pass,
+                        PassMain &prepass_ps,
+                        PassMain &surface_ps,
+                        PassMain &blend_ps,
+                        bool has_blend_draws,
+                        bool has_world_shader,
+                        bool use_sky,
+                        float4 world_clear_color,
+                        bool bake_volumes);
+
+  /** Read back baked env cubemap mipmaps and SH irradiance data into a CPU LightCache. */
+  LightCache *readback_to_lightcache(const LightCache *prev_cache, bool keep_prev_volumes);
 
   /** Capture view-dependent planar reflection probes for the active camera view and sample. */
   void capture_planar_probes(Manager &manager,

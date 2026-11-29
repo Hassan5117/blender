@@ -95,6 +95,7 @@ set(SRC
   engines/goo/goo_engine.cc
   engines/goo/goo_instance.cc
   engines/goo/goo_light.cc
+  engines/goo/goo_lightcache.cc
   engines/goo/goo_lookdev.cc
   engines/goo/goo_material.cc
   engines/goo/goo_dof.cc
@@ -249,6 +250,7 @@ set(SRC
   engines/goo/goo_engine.h
   engines/goo/goo_instance.hh
   engines/goo/goo_light.hh
+  engines/goo/goo_lightcache.hh
   engines/goo/goo_lookdev.hh
   engines/goo/goo_material.hh
   engines/goo/goo_motion_blur.hh

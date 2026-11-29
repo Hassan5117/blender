@@ -2655,6 +2655,8 @@ enum FastGI_Method : char {
   FAST_GI_AO_ONLY = 1,
 };
 
+struct LightCache;
+
 struct SceneEEVEE {
   DNA_DEFINE_CXX_METHODS(SceneEEVEE)
 
@@ -2751,6 +2753,8 @@ struct SceneEEVEE {
   int sss_samples = 7;
   float sss_jitter_threshold = 0.3f;
   float bokeh_denoise_fac = 0.75f;
+  struct LightCache *light_cache_data = nullptr;
+  char light_cache_info[128] = "";
 };
 
 struct SceneGpencil {

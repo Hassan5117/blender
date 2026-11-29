@@ -8349,6 +8349,16 @@ static void rna_def_scene_eevee(BlenderRNA *brna)
   RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+  prop = RNA_def_property(srna, "gi_cache_info", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "light_cache_info");
+  RNA_def_property_ui_text(prop, "Light Cache Info", "Info about the baked indirect light cache");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+
+  prop = RNA_def_property(srna, "gi_auto_bake", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", SCE_EEVEE_GI_AUTOBAKE);
+  RNA_def_property_ui_text(prop, "Auto Bake", "Auto bake indirect lighting when editing");
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+
   /* Temporal Anti-Aliasing (super sampling) */
   prop = RNA_def_property(srna, "taa_samples", PROP_INT, PROP_NONE);
   RNA_def_property_ui_text(prop, "Viewport Samples", "Number of samples, unlimited if 0");

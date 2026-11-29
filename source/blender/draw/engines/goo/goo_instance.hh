@@ -30,6 +30,7 @@
 #include "goo_volume.hh"
 
 namespace blender {
+struct LightCache;
 struct ModifierData;
 struct ParticleSystem;
 struct RenderEngine;
@@ -111,6 +112,7 @@ class Instance : public DrawEngine {
   bool is_image_render_ = false;
   bool is_viewport_image_render_ = false;
   bool is_viewport_compositor_enabled_ = false;
+  bool is_light_bake_ = false;
   bool use_scene_lights_ = true;
   bool prev_use_scene_lights_ = true;
 
@@ -213,6 +215,14 @@ class Instance : public DrawEngine {
     sample_step_offset_ = step_offset;
   }
 
+  void set_light_bake(bool enable)
+  {
+    is_light_bake_ = enable;
+  }
+
+  /** Capture static probes into a CPU-owned LightCache during background/sync bake jobs. */
+  LightCache *bake_light_cache(Manager &manager, const LightCache *prev_cache, bool bake_volumes);
+
   void read_render_passes(RenderLayer *layer,
                           const ViewLayer *view_layer,
                           const char *viewname,
@@ -220,6 +230,10 @@ class Instance : public DrawEngine {
   void store_metadata(RenderResult *render_result);
 
  private:
+  bool use_deferred_compile() const
+  {
+    return !is_image_render_ && !is_viewport_image_render_ && !is_light_bake_;
+  }
   void compute_extents(const Scene *scene, int2 output_extent);
   float4x4 overscan_winmat(const float4x4 &base_winmat) const;
   void sync_curves_object(ObjectRef &ob_ref,

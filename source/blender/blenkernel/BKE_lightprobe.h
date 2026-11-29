@@ -17,9 +17,11 @@ struct LightProbe;
 struct Main;
 struct BlendWriter;
 struct BlendDataReader;
+struct LightCache;
 struct LightProbeObjectCache;
 struct LightProbeGridCacheFrame;
 struct Object;
+struct SceneEEVEE;
 
 enum eLightProbeType : char;
 
@@ -70,5 +72,29 @@ void BKE_lightprobe_cache_free(struct Object *object);
  * This depends on the light cache type.
  */
 int64_t BKE_lightprobe_grid_cache_frame_sample_count(const struct LightProbeGridCacheFrame *cache);
+
+/** Allocate a CPU-owned LightCache container for static cubemaps and SH irradiance volumes. */
+struct LightCache *BKE_lightcache_create(int cube_len, int grid_len, int mips_len);
+
+/** Deep-copy a CPU-owned LightCache (GPU texture pointers remain null). */
+struct LightCache *BKE_lightcache_copy(const struct LightCache *src_cache);
+
+/** Free a LightCache and all owned mipmap, SH, and probe metadata buffers. */
+void BKE_lightcache_free(struct LightCache *lcache);
+
+/** Compute total heap size in bytes of the LightCache struct and all CPU buffers. */
+size_t BKE_lightcache_data_size(const struct LightCache *lcache);
+
+/** Return the monotonic revision counter incremented on LightCache mutations. */
+uint64_t BKE_lightcache_revision_get();
+
+/** Refresh `eevee->light_cache_info` status string from `eevee->light_cache_data`. */
+void BKE_scene_lightcache_info_update(struct SceneEEVEE *eevee);
+
+/** Serialize a LightCache and its CPU texture/SH buffers into a .blend file. */
+void BKE_lightcache_blend_write(struct BlendWriter *writer, const struct LightCache *lcache);
+
+/** Deserialize a LightCache and validate buffer bounds after loading a .blend file. */
+void BKE_lightcache_blend_read_data(struct BlendDataReader *reader, struct LightCache *lcache);
 
 }  // namespace blender

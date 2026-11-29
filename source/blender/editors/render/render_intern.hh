@@ -47,6 +47,9 @@ void SCENE_OT_view_layer_remove_unused_lightgroups(wmOperatorType *ot);
 void OBJECT_OT_lightprobe_cache_bake(wmOperatorType *ot);
 void OBJECT_OT_lightprobe_cache_free(wmOperatorType *ot);
 
+void SCENE_OT_light_cache_bake(wmOperatorType *ot);
+void SCENE_OT_light_cache_free(wmOperatorType *ot);
+
 void SCENE_OT_render_view_add(wmOperatorType *ot);
 void SCENE_OT_render_view_remove(wmOperatorType *ot);
 

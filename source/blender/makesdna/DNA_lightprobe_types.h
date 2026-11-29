@@ -23,6 +23,8 @@ class Texture;
 
 /** Bump the version number for light-cache data structure changes. */
 #define LIGHTCACHE_STATIC_VERSION 2
+/** Goo Engine octahedral cubemap + SH irradiance light-cache serialization format version. */
+#define LIGHTCACHE_GOO_OCT_SH_VERSION 3
 
 /* Probe->type */
 enum eLightProbeType : char {
@@ -93,6 +95,7 @@ enum eLightCacheTexture_DataType : char {
   LIGHTCACHETEX_BYTE = (1 << 0),
   LIGHTCACHETEX_FLOAT = (1 << 1),
   LIGHTCACHETEX_UINT = (1 << 2),
+  LIGHTCACHETEX_HALF = (1 << 3),
 };
 ENUM_OPERATORS(eLightCacheTexture_DataType)
 

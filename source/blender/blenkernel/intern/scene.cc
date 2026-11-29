@@ -75,6 +75,7 @@
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_lib_remap.hh"
+#include "BKE_lightprobe.h"
 #include "BKE_main.hh"
 #include "BKE_mesh_types.hh"
 #include "BKE_node_legacy_types.hh"
@@ -264,6 +265,8 @@ static void scene_init_data(ID *id)
 
   BKE_view_layer_add(nullptr, scene, DATA_("ViewLayer"), nullptr, VIEWLAYER_ADD_NEW);
 
+  BKE_scene_lightcache_info_update(&scene->eevee);
+
   scene->runtime = MEM_new<SceneRuntime>(__func__);
 }
 
@@ -407,6 +410,9 @@ static void scene_free_data(ID *id)
 
   BKE_toolsettings_free(scene->toolsettings);
   scene->toolsettings = nullptr;
+
+  BKE_lightcache_free(scene->eevee.light_cache_data);
+  scene->eevee.light_cache_data = nullptr;
 
   BKE_scene_free_depsgraph_hash(scene);
 
@@ -1047,6 +1053,14 @@ static void scene_foreach_cache(ID *id,
     function_callback(
         id, &key, reinterpret_cast<void **>(&scene->ed->runtime->thumbnail_cache), 0, user_data);
   }
+  {
+    IDCacheKey key;
+    key.id_session_uid = id->session_uid;
+    /* Preserve baked Goo light cache across global undo steps. */
+    key.identifier = offsetof(Scene, eevee) + offsetof(SceneEEVEE, light_cache_data);
+    function_callback(
+        id, &key, reinterpret_cast<void **>(&scene->eevee.light_cache_data), 0, user_data);
+  }
 }
 
 static void scene_blend_write_compositor_forward_compat(Scene &scene,
@@ -1300,6 +1314,10 @@ static void scene_blend_write(BlendWriter *writer, ID *id, const void *id_addres
 
   BKE_screen_view3d_shading_blend_write(writer, &sce->display.shading);
 
+  if (!is_write_undo && sce->eevee.light_cache_data != nullptr) {
+    BKE_lightcache_blend_write(writer, sce->eevee.light_cache_data);
+  }
+
   /* Freed on `do_versions()`. */
   BLI_assert(sce->layer_properties == nullptr);
 }
@@ -1538,6 +1556,18 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   }
 
   BKE_screen_view3d_shading_blend_read_data(reader, &sce->display.shading);
+
+  if (!BLO_read_data_is_undo(reader)) {
+    BLO_read_struct(reader, LightCache, &sce->eevee.light_cache_data);
+    if (sce->eevee.light_cache_data != nullptr) {
+      BKE_lightcache_blend_read_data(reader, sce->eevee.light_cache_data);
+    }
+    BKE_scene_lightcache_info_update(&sce->eevee);
+  }
+  else {
+    /* Undo memfiles skip writing LightCache; `scene_foreach_cache` restores preserved pointer. */
+    sce->eevee.light_cache_data = nullptr;
+  }
 
   BLO_read_struct(reader, IDProperty, &sce->layer_properties);
   IDP_BlendDataRead(reader, &sce->layer_properties);
@@ -1872,6 +1902,10 @@ void BKE_scene_copy_data_eevee(Scene *sce_dst, const Scene *sce_src)
 {
   /* Copy eevee data between scenes. */
   sce_dst->eevee = dna::shallow_copy(sce_src->eevee);
+  if (sce_src->eevee.light_cache_data != nullptr) {
+    sce_dst->eevee.light_cache_data = BKE_lightcache_copy(sce_src->eevee.light_cache_data);
+  }
+  BKE_scene_lightcache_info_update(&sce_dst->eevee);
 }
 
 Scene *BKE_scene_duplicate(Main *bmain,
